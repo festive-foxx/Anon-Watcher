@@ -139,6 +139,52 @@ h1 {
   background: var(--surface);
 }
 
+.recent-searches {
+  margin-top: 12px;
+}
+
+.recent-searches[hidden] {
+  display: none;
+}
+
+.recent-searches-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font: 9px 'DM Mono', 'Courier New', monospace;
+}
+
+.recent-searches-heading .library-remove {
+  margin: 0;
+}
+
+.recent-search-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.recent-search {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: transparent;
+  color: var(--blue);
+  font: 10px 'DM Mono', 'Courier New', monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.recent-search:hover {
+  border-color: var(--blue);
+  background: #edf1ef;
+}
+
 .unified-form > label,
 .search-form > label,
 .watch-form > label {
@@ -983,6 +1029,7 @@ footer {
   }
 
   .result-action:hover:not(:disabled),
+  .recent-search:hover,
   .loop-playlist-button[aria-pressed="true"] {
     background: #252a28;
     border-color: var(--blue);

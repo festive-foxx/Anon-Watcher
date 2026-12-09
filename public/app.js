@@ -6,6 +6,8 @@ const searchStatus = document.querySelector('#search-status');
 const resultsTitle = document.querySelector('#results-title');
 const searchResults = document.querySelector('#search-results');
 const nextPageButton = document.querySelector('#next-page-button');
+const recentSearches = document.querySelector('#recent-searches');
+const recentSearchList = document.querySelector('#recent-search-list');
 const playlistControls = document.querySelector('#playlist-controls');
 const playPlaylistButton = document.querySelector('#play-playlist-button');
 const player = document.querySelector('#media-player');
@@ -28,6 +30,7 @@ const apiKeyInput = document.querySelector('#api-key-input');
 const settingsStatus = document.querySelector('#settings-status');
 const HISTORY_KEY = 'anon-watcher-history';
 const SAVED_KEY = 'anon-watcher-saved';
+const SEARCHES_KEY = 'anon-watcher-recent-searches';
 const API_KEY = 'anon-watcher-youtube-api-key';
 let currentMediaUrl = '';
 let currentVideoId = '';
@@ -314,6 +317,7 @@ function startSearch(query, type = searchType.value, updateAddress = true) {
   resultQuery = trimmed;
   resultType = type;
   resultPlaylistId = '';
+  recordSearch(trimmed, type);
   playlistControls.hidden = true;
   resultsTitle.textContent = `Results for “${trimmed}”`;
   loadResultPage();
@@ -323,6 +327,36 @@ function startSearch(query, type = searchType.value, updateAddress = true) {
     shareUrl.searchParams.set('q', trimmed);
     if (type !== 'all') shareUrl.searchParams.set('type', type);
     window.history.replaceState({}, '', shareUrl);
+  }
+}
+
+function recordSearch(query, type) {
+  const normalizedQuery = query.toLocaleLowerCase();
+  const searches = readLocalList(SEARCHES_KEY)
+    .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist'].includes(entry.type))
+    .filter((entry) => entry.query.toLocaleLowerCase() !== normalizedQuery);
+  searches.unshift({ query, type });
+  if (writeLocalList(SEARCHES_KEY, searches.slice(0, 8))) renderRecentSearches();
+}
+
+function renderRecentSearches() {
+  const searches = readLocalList(SEARCHES_KEY)
+    .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist'].includes(entry.type))
+    .slice(0, 8);
+  recentSearchList.replaceChildren();
+  recentSearches.hidden = searches.length === 0;
+  for (const entry of searches) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'recent-search';
+    button.textContent = entry.query;
+    button.setAttribute('aria-label', `Search again for ${entry.query}${entry.type === 'all' ? '' : `, ${entry.type === 'video' ? 'videos' : 'playlists'}`}`);
+    button.addEventListener('click', () => {
+      input.value = entry.query;
+      searchType.value = entry.type;
+      startSearch(entry.query, entry.type);
+    });
+    recentSearchList.append(button);
   }
 }
 
@@ -669,6 +703,15 @@ form.addEventListener('submit', (event) => {
   }
 });
 
+document.querySelector('#clear-searches-button').addEventListener('click', () => {
+  try {
+    localStorage.removeItem(SEARCHES_KEY);
+    renderRecentSearches();
+  } catch (error) {
+    setMessage(`Could not clear recent searches: ${error.message}`);
+  }
+});
+
 nextPageButton.addEventListener('click', () => {
   if (!nextPageToken || nextPageButton.disabled) return;
   loadResultPage(nextPageToken, true);
@@ -735,11 +778,13 @@ document.querySelector('#clear-data-button').addEventListener('click', () => {
   try {
     localStorage.removeItem(HISTORY_KEY);
     localStorage.removeItem(SAVED_KEY);
+    localStorage.removeItem(SEARCHES_KEY);
     localStorage.removeItem(API_KEY);
     renderLibrary();
+    renderRecentSearches();
     updateFavoriteButton();
     apiKeyInput.value = '';
-    setMessage('Local history, saved items, and API key cleared.');
+    setMessage('Watch history, saved items, recent searches, and API key cleared.');
   } catch (error) {
     setMessage(`Could not clear local data: ${error.message}`);
   }
