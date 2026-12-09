@@ -23,6 +23,7 @@
       <div class="top-actions">
         <button class="header-button" id="library-button" type="button" aria-expanded="false">Library</button>
         <button class="header-button" id="account-button" type="button">Account</button>
+        <button class="header-button" id="admin-button" type="button" hidden>Admin</button>
         <button class="header-button" id="settings-button" type="button">Settings</button>
       </div>
     </header>
@@ -105,7 +106,7 @@
       </section>
     </main>
 
-    <footer><span>ANON WATCHER</span><span>YOUTUBE SEARCH · PLAYLISTS · SIMPLE PLAYER</span></footer>
+    <footer><span>ANON WATCHER · <a href="terms.html">Terms of Service</a> · <a href="community-policies.html">Community Policies</a></span><span>YOUTUBE SEARCH · PLAYLISTS · SIMPLE PLAYER</span></footer>
   </div>
   <aside class="library-drawer" id="library-drawer" aria-label="Local library" hidden>
     <div class="drawer-header"><h2>Your library</h2><button class="icon-button" id="close-library-button" type="button" aria-label="Close library">×</button></div>
@@ -127,6 +128,10 @@
           <input id="account-email-input" type="email" autocomplete="email" maxlength="254" required>
           <label for="account-password-input">Password</label>
           <input id="account-password-input" type="password" autocomplete="current-password" minlength="12" maxlength="128" required>
+          <div class="registration-consent" id="registration-consent" hidden>
+            <label><input id="terms-acceptance" type="checkbox"> I accept the <a href="terms.html" target="_blank" rel="noopener">Terms of Service</a>.</label>
+            <label><input id="policies-acceptance" type="checkbox"> I accept the <a href="community-policies.html" target="_blank" rel="noopener">Community Policies</a>.</label>
+          </div>
           <button class="watch-button" id="account-submit-button" type="submit">Sign in</button>
         </form>
         <div class="account-links">
@@ -150,7 +155,63 @@
       <section id="account-signed-in-view" hidden>
         <p>Signed in as <strong id="account-email"></strong></p>
         <p>Your saved items, watch history, and recent searches sync to this account.</p>
+        <section id="account-moderation" class="account-moderation" hidden aria-live="polite">
+          <h3 id="account-moderation-heading"></h3>
+          <p id="account-moderation-summary"></p>
+          <ol id="account-strike-list"></ol>
+        </section>
+        <form class="account-form" id="admin-bootstrap-form" hidden>
+          <label for="admin-bootstrap-token">One-time admin activation secret</label>
+          <input id="admin-bootstrap-token" type="password" autocomplete="off" required>
+          <button class="watch-button" type="submit">Activate admin access</button>
+        </form>
         <button class="result-action" id="sign-out-button" type="button">Sign out</button>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="admin-dialog">
+    <div class="admin-panel">
+      <div class="drawer-header">
+        <div><p class="kicker">ADMINISTRATION</p><h2>Moderation console</h2></div>
+        <button class="icon-button" id="close-admin-button" type="button" aria-label="Close admin console">×</button>
+      </div>
+      <p class="admin-refresh-status" id="admin-refresh-status" role="status" aria-live="polite"></p>
+      <div class="admin-stats" aria-label="Moderation statistics">
+        <article><span>ACTIVE USERS</span><strong id="admin-active-users">—</strong></article>
+        <article><span>TOTAL USERS</span><strong id="admin-total-users">—</strong></article>
+        <article><span>TOTAL VIOLATIONS</span><strong id="admin-total-violations">—</strong></article>
+      </div>
+      <section class="admin-section">
+        <h3>User directory</h3>
+        <label class="admin-search-label" for="admin-user-search">Search by email or status</label>
+        <input id="admin-user-search" type="search" placeholder="Search users">
+        <div id="admin-user-directory" class="admin-user-directory"></div>
+      </section>
+      <section class="admin-section">
+        <h3>Log a policy violation</h3>
+        <form id="admin-strike-form" class="admin-strike-form">
+          <p id="admin-selected-user">Select a user from the directory above.</p>
+          <input id="admin-target-user-id" type="hidden">
+          <label for="admin-violation-reason">Violation reason</label>
+          <select id="admin-violation-reason" required>
+            <option value="">Choose a reason</option>
+            <option>Harassment or bullying</option>
+            <option>Hateful or discriminatory content</option>
+            <option>Spam or deceptive behavior</option>
+            <option>Sexual or explicit content</option>
+            <option>Threats or harmful content</option>
+            <option>Impersonation</option>
+            <option>Other policy violation</option>
+          </select>
+          <label for="admin-violation-details">Details (optional)</label>
+          <textarea id="admin-violation-details" maxlength="500" rows="3" placeholder="Add context for the user and moderation record"></textarea>
+          <button class="watch-button" type="submit">Issue next strike</button>
+          <p id="admin-strike-status" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+      <section class="admin-section">
+        <h3>Recent policy violations</h3>
+        <div id="admin-violation-list" class="admin-violation-list"></div>
       </section>
     </div>
   </dialog>

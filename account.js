@@ -9,6 +9,19 @@ const scrypt = promisify(scryptCallback);
 const sessionCookie = 'anon_watcher_session';
 const sessionLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const resetLifetimeMs = 60 * 60 * 1000;
+const suspensionLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+const termsVersion = '2026-12-09';
+const policiesVersion = '2026-12-09';
+const defaultAdminEmail = 'festivefox1234@gmail.com';
+const violationReasons = new Set([
+  'Harassment or bullying',
+  'Hateful or discriminatory content',
+  'Spam or deceptive behavior',
+  'Sexual or explicit content',
+  'Threats or harmful content',
+  'Impersonation',
+  'Other policy violation',
+]);
 const maxBodyBytes = 1024 * 1024;
 const limiter = new Map();
 
@@ -43,6 +56,15 @@ function validatePassword(password) {
   if (typeof password !== 'string' || password.length < 12 || password.length > 128) {
     throw createError('Use a password between 12 and 128 characters.');
   }
+}
+
+function statusForStrikes(strikes, now = Date.now()) {
+  if (strikes.length >= 3) return { status: 'banned', suspendedUntil: null };
+  const secondStrike = strikes.find((strike) => strike.strike_number === 2);
+  if (secondStrike && secondStrike.created_at + suspensionLifetimeMs > now) {
+    return { status: 'suspended', suspendedUntil: secondStrike.created_at + suspensionLifetimeMs };
+  }
+  return { status: 'active', suspendedUntil: null };
 }
 
 function getCookie(request) {
@@ -162,6 +184,13 @@ function normalizeLibrary(kind, entries) {
 
 function createAccountService(options = {}) {
   const databasePath = resolve(options.databasePath || process.env.ANON_WATCHER_DB || 'data/anon-watcher.sqlite');
+  const adminEmail = validEmail(options.adminEmail || process.env.ANON_WATCHER_ADMIN_EMAIL || defaultAdminEmail);
+  if (!adminEmail) throw new Error('ANON_WATCHER_ADMIN_EMAIL must be a valid email address.');
+  const adminBootstrapToken = options.adminBootstrapToken ?? process.env.ANON_WATCHER_ADMIN_BOOTSTRAP_TOKEN ?? '';
+  if (typeof adminBootstrapToken !== 'string'
+    || (adminBootstrapToken.length > 0 && adminBootstrapToken.length < 32)) {
+    throw new Error('ANON_WATCHER_ADMIN_BOOTSTRAP_TOKEN must contain at least 32 characters.');
+  }
   mkdirSync(dirname(databasePath), { recursive: true });
   const database = new Database(databasePath);
   chmodSync(databasePath, 0o600);
@@ -173,7 +202,11 @@ function createAccountService(options = {}) {
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
       salt TEXT NOT NULL,
       password_hash TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      terms_version TEXT,
+      policies_version TEXT,
+      accepted_at INTEGER,
+      is_admin INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -192,7 +225,31 @@ function createAccountService(options = {}) {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS moderation_strikes (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      admin_user_id INTEGER NOT NULL REFERENCES users(id),
+      strike_number INTEGER NOT NULL CHECK (strike_number BETWEEN 1 AND 3),
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS moderation_strikes_user_created
+      ON moderation_strikes(user_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS admin_bootstrap (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      used_at INTEGER NOT NULL
+    );
   `);
+  const userColumns = new Set(database.prepare('PRAGMA table_info(users)').all().map((column) => column.name));
+  for (const [column, definition] of [
+    ['terms_version', 'TEXT'],
+    ['policies_version', 'TEXT'],
+    ['accepted_at', 'INTEGER'],
+    ['is_admin', 'INTEGER NOT NULL DEFAULT 0'],
+  ]) {
+    if (!userColumns.has(column)) database.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
+  }
 
   const secureCookie = process.env.NODE_ENV === 'production';
   const smtpUrl = process.env.SMTP_URL || '';
@@ -221,15 +278,41 @@ function createAccountService(options = {}) {
   database.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
   database.prepare('DELETE FROM password_resets WHERE expires_at <= ?').run(Date.now());
 
+  function userDetails(user) {
+    if (!user) return null;
+    const strikes = database.prepare(`
+      SELECT moderation_strikes.strike_number, moderation_strikes.reason, moderation_strikes.details,
+        moderation_strikes.created_at, admins.email AS admin_email
+      FROM moderation_strikes
+      JOIN users AS admins ON admins.id = moderation_strikes.admin_user_id
+      WHERE moderation_strikes.user_id = ?
+      ORDER BY moderation_strikes.strike_number DESC
+    `).all(user.id);
+    const { status, suspendedUntil } = statusForStrikes(strikes);
+    return {
+      id: user.id,
+      email: user.email,
+      isAdmin: Boolean(user.is_admin),
+      status,
+      strikeCount: strikes.length,
+      suspendedUntil,
+      strikes,
+      termsVersion: user.terms_version || null,
+      policiesVersion: user.policies_version || null,
+      acceptedAt: user.accepted_at || null,
+    };
+  }
+
   function getUser(request) {
     const token = getCookie(request);
     if (!token) return null;
     const row = database.prepare(`
-      SELECT users.id, users.email
+      SELECT users.id, users.email, users.is_admin, users.terms_version,
+        users.policies_version, users.accepted_at
       FROM sessions JOIN users ON users.id = sessions.user_id
       WHERE sessions.token_hash = ? AND sessions.expires_at > ?
     `).get(hashToken(token), Date.now());
-    return row || null;
+    return userDetails(row);
   }
 
   function issueSession(user, response) {
@@ -238,17 +321,18 @@ function createAccountService(options = {}) {
     database.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)')
       .run(hashToken(token), user.id, expiresAt);
     response.setHeader('set-cookie', makeSessionCookie(token, secureCookie));
-    return { id: user.id, email: user.email };
+    return userDetails(user);
   }
 
   function authResponse(request, response) {
     const user = getUser(request);
-    sendJson(response, 200, { user: user ? { id: user.id, email: user.email } : null });
+    sendJson(response, 200, { user });
   }
 
   async function handle(request, response, requestUrl) {
     const { pathname } = requestUrl;
-    if (!pathname.startsWith('/api/auth/') && !pathname.startsWith('/api/account/')) return false;
+    if (!pathname.startsWith('/api/auth/') && !pathname.startsWith('/api/account/')
+      && !pathname.startsWith('/api/admin/')) return false;
     try {
       const method = request.method;
       const action = pathname.split('/').pop();
@@ -264,17 +348,25 @@ function createAccountService(options = {}) {
         const email = validEmail(body.email);
         if (!email) throw createError('Enter a valid email address.');
         validatePassword(body.password);
+        if (body.termsVersion !== termsVersion || body.policiesVersion !== policiesVersion) {
+          throw createError('Accept the current Terms of Service and Community Policies to create an account.');
+        }
         const salt = randomBytes(16).toString('hex');
         const passwordHash = (await scrypt(body.password, salt, 64)).toString('hex');
+        const acceptedAt = Date.now();
         let result;
         try {
-          result = database.prepare('INSERT INTO users (email, salt, password_hash, created_at) VALUES (?, ?, ?, ?)')
-            .run(email, salt, passwordHash, Date.now());
+          result = database.prepare(`
+            INSERT INTO users (email, salt, password_hash, created_at, terms_version, policies_version, accepted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          `).run(email, salt, passwordHash, acceptedAt, termsVersion, policiesVersion, acceptedAt);
         } catch (error) {
           if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') throw createError('An account with that email already exists.', 409);
           throw error;
         }
-        const user = database.prepare('SELECT id, email FROM users WHERE id = ?').get(result.lastInsertRowid);
+        const user = database.prepare(`
+          SELECT id, email, is_admin, terms_version, policies_version, accepted_at FROM users WHERE id = ?
+        `).get(result.lastInsertRowid);
         sendJson(response, 201, { user: issueSession(user, response) });
         return true;
       }
@@ -283,7 +375,10 @@ function createAccountService(options = {}) {
         takeRateLimit(request, 'login', 10);
         const body = await readJson(request);
         const email = validEmail(body.email);
-        const user = email && database.prepare('SELECT id, email, salt, password_hash FROM users WHERE email = ?').get(email);
+        const user = email && database.prepare(`
+          SELECT id, email, salt, password_hash, is_admin, terms_version, policies_version, accepted_at
+          FROM users WHERE email = ?
+        `).get(email);
         const salt = user?.salt || 'anon-watcher-invalid-user-salt';
         const actualHash = await scrypt(typeof body.password === 'string' ? body.password : '', salt, 64);
         const expectedHash = Buffer.from(user?.password_hash || '0'.repeat(128), 'hex');
@@ -349,7 +444,8 @@ function createAccountService(options = {}) {
           throw createError('This password reset link is invalid or expired.', 400);
         }
         const reset = database.prepare(`
-          SELECT users.id, users.email
+          SELECT users.id, users.email, users.is_admin, users.terms_version,
+            users.policies_version, users.accepted_at
           FROM password_resets JOIN users ON users.id = password_resets.user_id
           WHERE password_resets.token_hash = ? AND password_resets.expires_at > ?
         `).get(hashToken(body.token), Date.now());
@@ -367,9 +463,116 @@ function createAccountService(options = {}) {
         return true;
       }
 
+      if (method === 'POST' && pathname === '/api/admin/bootstrap') {
+        const user = getUser(request);
+        if (!user) throw createError('Sign in with the designated admin account first.', 401);
+        if (user.email !== adminEmail) throw createError('This account is not eligible for admin activation.', 403);
+        if (user.status !== 'active') throw createError('Restricted accounts cannot be activated as admins.', 403);
+        if (user.isAdmin) throw createError('This account already has admin access.', 409);
+        if (!adminBootstrapToken) {
+          throw createError('Admin activation is not configured. Set ANON_WATCHER_ADMIN_BOOTSTRAP_TOKEN on the server.', 503);
+        }
+        takeRateLimit(request, 'admin-bootstrap', 5);
+        const body = await readJson(request);
+        if (typeof body.token !== 'string' || body.token.length > 1024) {
+          throw createError('Enter the one-time admin activation secret.', 400);
+        }
+        const providedHash = createHash('sha256').update(body.token).digest();
+        const expectedHash = createHash('sha256').update(adminBootstrapToken).digest();
+        if (!timingSafeEqual(providedHash, expectedHash)) {
+          throw createError('The admin activation secret is invalid.', 403);
+        }
+        const activate = database.transaction(() => {
+          if (database.prepare('SELECT id FROM admin_bootstrap WHERE id = 1').get()) {
+            throw createError('Admin activation has already been used.', 409);
+          }
+          const result = database.prepare('UPDATE users SET is_admin = 1 WHERE id = ? AND email = ? AND is_admin = 0')
+            .run(user.id, adminEmail);
+          if (result.changes !== 1) throw createError('This account could not be activated as an admin.', 409);
+          database.prepare('INSERT INTO admin_bootstrap (id, used_at) VALUES (1, ?)').run(Date.now());
+        });
+        activate();
+        const activatedUser = database.prepare(`
+          SELECT id, email, is_admin, terms_version, policies_version, accepted_at FROM users WHERE id = ?
+        `).get(user.id);
+        sendJson(response, 200, { user: userDetails(activatedUser) });
+        return true;
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/dashboard') {
+        const user = getUser(request);
+        if (!user) throw createError('Sign in to use the admin console.', 401);
+        if (!user.isAdmin || user.status !== 'active') throw createError('Active admin privileges are required.', 403);
+        const users = database.prepare(`
+          SELECT id, email, created_at, is_admin, terms_version, policies_version, accepted_at
+          FROM users ORDER BY created_at DESC
+        `).all().map((entry) => ({
+          ...userDetails(entry),
+          createdAt: entry.created_at,
+        }));
+        const violations = database.prepare(`
+          SELECT strikes.id, strikes.user_id, targets.email AS user_email, strikes.admin_user_id,
+            admins.email AS admin_email, strikes.strike_number, strikes.reason, strikes.details,
+            strikes.created_at
+          FROM moderation_strikes AS strikes
+          JOIN users AS targets ON targets.id = strikes.user_id
+          JOIN users AS admins ON admins.id = strikes.admin_user_id
+          ORDER BY strikes.created_at DESC, strikes.id DESC LIMIT 100
+        `).all();
+        const now = Date.now();
+        sendJson(response, 200, {
+          generatedAt: now,
+          activeUsers: users.filter((entry) => entry.status === 'active').length,
+          users,
+          violations,
+          totalViolations: database.prepare('SELECT COUNT(*) AS count FROM moderation_strikes').get().count,
+        });
+        return true;
+      }
+
+      const strikeMatch = pathname.match(/^\/api\/admin\/users\/(\d+)\/strikes$/);
+      if (method === 'POST' && strikeMatch) {
+        const admin = getUser(request);
+        if (!admin) throw createError('Sign in to use the admin console.', 401);
+        if (!admin.isAdmin || admin.status !== 'active') throw createError('Active admin privileges are required.', 403);
+        const userId = Number(strikeMatch[1]);
+        if (!Number.isSafeInteger(userId) || userId < 1) throw createError('Choose a valid user.');
+        if (userId === admin.id) throw createError('Admins cannot issue moderation strikes to their own account.', 400);
+        const body = await readJson(request);
+        if (!violationReasons.has(body.reason)) throw createError('Choose a specific policy violation reason.');
+        const details = typeof body.details === 'string' ? body.details.trim() : '';
+        if (details.length > 500) throw createError('Violation details must be 500 characters or fewer.');
+        const createdAt = Date.now();
+        const recordStrike = database.transaction(() => {
+          const target = database.prepare('SELECT id FROM users WHERE id = ?').get(userId);
+          if (!target) throw createError('That user does not exist.', 404);
+          const strikeCount = database.prepare('SELECT COUNT(*) AS count FROM moderation_strikes WHERE user_id = ?')
+            .get(userId).count;
+          if (strikeCount >= 3) throw createError('This user already has a permanent ban.', 409);
+          const strikeNumber = strikeCount + 1;
+          database.prepare(`
+            INSERT INTO moderation_strikes
+              (user_id, admin_user_id, strike_number, reason, details, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+          `).run(userId, admin.id, strikeNumber, body.reason, details, createdAt);
+          return strikeNumber;
+        });
+        const strikeNumber = recordStrike();
+        const strikes = database.prepare(`
+          SELECT strike_number, reason, details, created_at
+          FROM moderation_strikes WHERE user_id = ? ORDER BY strike_number DESC
+        `).all(userId);
+        sendJson(response, 201, {
+          strikeNumber,
+          ...statusForStrikes(strikes),
+        });
+        return true;
+      }
+
       if (method === 'GET' && pathname === '/api/account/library') {
         const user = getUser(request);
         if (!user) throw createError('Sign in to sync your library.', 401);
+        if (user.status !== 'active') throw createError('Account library access is unavailable while this account is restricted.', 403);
         const rows = database.prepare('SELECT kind, entries_json FROM account_library WHERE user_id = ?').all(user.id);
         const library = { saved: [], history: [], searches: [] };
         for (const row of rows) library[row.kind] = JSON.parse(row.entries_json);
@@ -380,6 +583,7 @@ function createAccountService(options = {}) {
       if (method === 'PUT' && pathname === '/api/account/library') {
         const user = getUser(request);
         if (!user) throw createError('Sign in to sync your library.', 401);
+        if (user.status !== 'active') throw createError('Account library changes are unavailable while this account is restricted.', 403);
         const body = await readJson(request);
         if (!['saved', 'history', 'searches'].includes(body.kind)) throw createError('Choose a valid library list.');
         const entries = normalizeLibrary(body.kind, body.entries);
@@ -391,7 +595,7 @@ function createAccountService(options = {}) {
         return true;
       }
 
-      if (pathname.startsWith('/api/auth/') || pathname.startsWith('/api/account/')) {
+      if (pathname.startsWith('/api/auth/') || pathname.startsWith('/api/account/') || pathname.startsWith('/api/admin/')) {
         throw createError(`Unsupported account request: ${action}.`, 404);
       }
     } catch (error) {

@@ -414,6 +414,10 @@ const httpServer = createServer(async (request, response) => {
       '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
       '/robots.txt': ['robots.txt', 'text/plain; charset=utf-8'],
       '/sitemap.xml': ['sitemap.xml', 'application/xml; charset=utf-8'],
+      '/terms.html': ['terms.html', 'text/html; charset=utf-8'],
+      '/terms-of-service': ['terms.html', 'text/html; charset=utf-8'],
+      '/community-policies.html': ['community-policies.html', 'text/html; charset=utf-8'],
+      '/community-policies': ['community-policies.html', 'text/html; charset=utf-8'],
       '/googlec56a30c851f15227.html': ['googlec56a30c851f15227.html', 'text/html; charset=utf-8'],
     };
     if (request.method === 'GET' && requestUrl.pathname === '/vendor/hls.min.js') {
@@ -426,7 +430,12 @@ const httpServer = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && assets[requestUrl.pathname]) {
       const [file, contentType] = assets[requestUrl.pathname];
-      response.writeHead(200, { 'content-type': contentType, 'x-content-type-options': 'nosniff' });
+      response.writeHead(200, {
+        'content-type': contentType,
+        'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'",
+        'referrer-policy': 'no-referrer',
+        'x-content-type-options': 'nosniff',
+      });
       return response.end(await readFile(resolve(publicDir, file)));
     }
     response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found');

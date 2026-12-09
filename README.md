@@ -12,10 +12,14 @@ YouTube search normally requires a server-side key. Set `YOUTUBE_API_KEY` before
 
 Accounts are available when the app is served by its Node.js server; the GitHub Pages static deployment does not provide account APIs. User accounts and synced libraries are stored in SQLite at `data/anon-watcher.sqlite` by default. Set `ANON_WATCHER_DB` to use another database file, and ensure the location is persistent and backed up in production.
 
-Registration requires an email address and a password of 12–128 characters. Password recovery requires an SMTP service. Configure these environment variables before starting the server:
+Registration requires an email address, a password of 12–128 characters, and acceptance of the current [Terms of Service](public/terms.html) and [Community Policies](public/community-policies.html). Acceptance versions and timestamps are recorded with the account. Password recovery requires an SMTP service. Configure these environment variables before starting the server:
 
 - `SMTP_URL`: Nodemailer SMTP connection URL (keep credentials in the deployment environment; STARTTLS is required for SMTP connections).
 - `MAIL_FROM`: sender address used for reset messages.
 - `APP_BASE_URL`: public app URL used to build reset links (for example, `https://watch.example.com/`).
 
 In production, set `NODE_ENV=production` to enable secure session cookies; serve the app over HTTPS. Password reset links expire after one hour. If SMTP is not configured, reset requests return an explicit configuration error.
+
+## Moderation and admin access
+
+The Account dialog shows an account's strike history, reasons, timestamps, and current restriction. Moderators can record one of the defined policy violation reasons and optional context in the Admin console. The first strike is a formal warning, the second is a seven-day suspension, and the third is a permanent ban. Admin statistics and the searchable account directory refresh every 10 seconds while the console is open.
