@@ -24,6 +24,22 @@ const clearButton = document.querySelector('#clear-button');
 const message = document.querySelector('#message');
 const libraryDrawer = document.querySelector('#library-drawer');
 const libraryButton = document.querySelector('#library-button');
+const accountButton = document.querySelector('#account-button');
+const accountDialog = document.querySelector('#account-dialog');
+const accountStatus = document.querySelector('#account-status');
+const accountGuestView = document.querySelector('#account-guest-view');
+const accountSignedInView = document.querySelector('#account-signed-in-view');
+const accountAuthForm = document.querySelector('#account-auth-form');
+const accountEmailInput = document.querySelector('#account-email-input');
+const accountPasswordInput = document.querySelector('#account-password-input');
+const accountSubmitButton = document.querySelector('#account-submit-button');
+const accountLinks = document.querySelector('.account-links');
+const resetRequestForm = document.querySelector('#reset-request-form');
+const resetEmailInput = document.querySelector('#reset-email-input');
+const resetPasswordForm = document.querySelector('#reset-password-form');
+const newPasswordInput = document.querySelector('#new-password-input');
+const confirmPasswordInput = document.querySelector('#confirm-password-input');
+const accountEmail = document.querySelector('#account-email');
 const drawerBackdrop = document.querySelector('#drawer-backdrop');
 const settingsDialog = document.querySelector('#settings-dialog');
 const apiKeyInput = document.querySelector('#api-key-input');
@@ -32,6 +48,7 @@ const HISTORY_KEY = 'anon-watcher-history';
 const SAVED_KEY = 'anon-watcher-saved';
 const SEARCHES_KEY = 'anon-watcher-recent-searches';
 const API_KEY = 'anon-watcher-youtube-api-key';
+const ACCOUNT_OWNER_KEY = 'anon-watcher-library-owner';
 let currentMediaUrl = '';
 let currentVideoId = '';
 let currentPlaylistId = '';
@@ -48,6 +65,9 @@ let resultType = 'all';
 let resultPlaylistId = '';
 let youtubeApiPlayer = null;
 let youtubePlaybackState = -1;
+let signedInUser = null;
+let accountMode = 'login';
+let pendingResetToken = new URLSearchParams(window.location.hash.slice(1)).get('reset') || '';
 
 function setMessage(text) {
   message.textContent = text;
@@ -151,6 +171,145 @@ async function requestJson(path) {
     throw error;
   }
   return result;
+}
+
+async function accountRequest(path, method = 'GET', body) {
+  const headers = { accept: 'application/json' };
+  if (method !== 'GET') headers['x-requested-with'] = 'AnonWatcher';
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const response = await fetch(path, {
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error('The account service returned an invalid response.');
+  }
+  if (!response.ok) throw new Error(result.error || `The account service returned HTTP ${response.status}.`);
+  return result;
+}
+
+function accountLibraryKey(entry) {
+  if (entry.kind === 'media') return entry.url;
+  return `${entry.kind}:${entry.id}`;
+}
+
+function mergeAccountLibrary(kind, localEntries, remoteEntries) {
+  const unique = new Map();
+  for (const entry of [...localEntries, ...remoteEntries]) {
+    const key = kind === 'searches'
+      ? `${entry.type}:${entry.query.toLocaleLowerCase()}`
+      : accountLibraryKey(entry);
+    if (!unique.has(key)) unique.set(key, entry);
+  }
+  const entries = [...unique.values()];
+  if (kind === 'searches') return entries.slice(0, 8);
+  const timestampKey = kind === 'saved' ? 'savedAt' : 'playedAt';
+  entries.sort((a, b) => (b[timestampKey] || 0) - (a[timestampKey] || 0));
+  return entries.slice(0, kind === 'saved' ? 250 : 50);
+}
+
+async function syncAccountLibrary(user) {
+  const remote = await accountRequest('/api/account/library');
+  const owner = localStorage.getItem(ACCOUNT_OWNER_KEY);
+  const canMergeLocal = !owner || owner === String(user.id);
+  const lists = {
+    saved: mergeAccountLibrary('saved', canMergeLocal ? readLocalList(SAVED_KEY) : [], remote.saved || []),
+    history: mergeAccountLibrary('history', canMergeLocal ? readLocalList(HISTORY_KEY) : [], remote.history || []),
+    searches: mergeAccountLibrary('searches', canMergeLocal ? readLocalList(SEARCHES_KEY) : [], remote.searches || []),
+  };
+  for (const [kind, entries] of Object.entries(lists)) {
+    const key = kind === 'saved' ? SAVED_KEY : kind === 'history' ? HISTORY_KEY : SEARCHES_KEY;
+    if (!writeLocalList(key, entries)) throw new Error(`Could not store the synced ${kind} list in this browser.`);
+  }
+  localStorage.setItem(ACCOUNT_OWNER_KEY, String(user.id));
+  await Promise.all(Object.entries(lists).map(([kind, entries]) => (
+    accountRequest('/api/account/library', 'PUT', { kind, entries })
+  )));
+  renderLibrary();
+  renderRecentSearches();
+  updateFavoriteButton();
+}
+
+async function syncAccountList(kind, entries) {
+  if (!signedInUser) return;
+  try {
+    await accountRequest('/api/account/library', 'PUT', { kind, entries });
+  } catch (error) {
+    accountStatus.textContent = `Library sync failed: ${error.message}`;
+    setMessage(`Account library sync failed: ${error.message}`);
+  }
+}
+
+function setAccountUser(user) {
+  signedInUser = user;
+  accountGuestView.hidden = Boolean(user);
+  accountSignedInView.hidden = !user;
+  accountEmail.textContent = user?.email || '';
+}
+
+function setAccountForm(view) {
+  accountAuthForm.hidden = view !== 'auth';
+  accountLinks.hidden = view !== 'auth';
+  resetRequestForm.hidden = view !== 'request-reset';
+  resetPasswordForm.hidden = view !== 'reset-password';
+}
+
+function setAccountMode(mode) {
+  accountMode = mode;
+  accountSubmitButton.textContent = mode === 'login' ? 'Sign in' : 'Create account';
+  accountPasswordInput.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  document.querySelector('#toggle-account-mode').textContent = mode === 'login' ? 'Create an account' : 'Back to sign in';
+  document.querySelector('#show-reset-request').hidden = mode !== 'login';
+}
+
+async function openAccountDialog() {
+  accountDialog.showModal();
+  accountStatus.textContent = 'Checking account…';
+  if (pendingResetToken) {
+    setAccountUser(null);
+    setAccountForm('reset-password');
+    accountStatus.textContent = 'Choose a new password. Reset links expire after one hour.';
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.hash = '';
+    window.history.replaceState({}, '', cleanUrl);
+    return;
+  }
+  try {
+    const { user } = await accountRequest('/api/auth/me');
+    if (user) {
+      accountStatus.textContent = 'Syncing your library…';
+      await syncAccountLibrary(user);
+      setAccountUser(user);
+      accountStatus.textContent = 'Your library is up to date.';
+    } else {
+      setAccountUser(null);
+      setAccountMode('login');
+      setAccountForm('auth');
+      accountStatus.textContent = '';
+    }
+  } catch (error) {
+    setAccountUser(null);
+    setAccountMode('login');
+    setAccountForm('auth');
+    accountStatus.textContent = error.message;
+  }
+}
+
+async function finishAuthentication(user) {
+  accountStatus.textContent = 'Syncing your library…';
+  try {
+    await syncAccountLibrary(user);
+    pendingResetToken = '';
+    setAccountUser(user);
+    accountStatus.textContent = 'Your library is up to date.';
+  } catch (error) {
+    setAccountUser(null);
+    accountStatus.textContent = `Signed in, but library sync failed: ${error.message}. Reopen Account to retry.`;
+  }
 }
 
 function normalizeApiItem(item) {
@@ -336,7 +495,11 @@ function recordSearch(query, type) {
     .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist'].includes(entry.type))
     .filter((entry) => entry.query.toLocaleLowerCase() !== normalizedQuery);
   searches.unshift({ query, type });
-  if (writeLocalList(SEARCHES_KEY, searches.slice(0, 8))) renderRecentSearches();
+  const recent = searches.slice(0, 8);
+  if (writeLocalList(SEARCHES_KEY, recent)) {
+    renderRecentSearches();
+    void syncAccountList('searches', recent);
+  }
 }
 
 function renderRecentSearches() {
@@ -389,7 +552,8 @@ function recordPlayback() {
   const key = entry.kind === 'media' ? entry.url : `${entry.kind}:${entry.id}`;
   const history = readLocalList(HISTORY_KEY).filter((item) => item.key !== key);
   history.unshift({ ...entry, key, playedAt: Date.now() });
-  writeLocalList(HISTORY_KEY, history.slice(0, 50));
+  const recentHistory = history.slice(0, 50);
+  if (writeLocalList(HISTORY_KEY, recentHistory)) void syncAccountList('history', recentHistory);
   renderLibrary();
 }
 
@@ -435,7 +599,8 @@ function renderLibraryList(container, entries, saved) {
       remove.textContent = 'Remove';
       remove.setAttribute('aria-label', `Remove ${entry.title || 'saved item'}`);
       remove.addEventListener('click', () => {
-        writeLocalList(SAVED_KEY, readLocalList(SAVED_KEY).filter((item) => item.key !== entry.key));
+        const saved = readLocalList(SAVED_KEY).filter((item) => item.key !== entry.key);
+        if (writeLocalList(SAVED_KEY, saved)) void syncAccountList('saved', saved);
         renderLibrary();
         updateFavoriteButton();
       });
@@ -707,6 +872,7 @@ document.querySelector('#clear-searches-button').addEventListener('click', () =>
   try {
     localStorage.removeItem(SEARCHES_KEY);
     renderRecentSearches();
+    void syncAccountList('searches', []);
   } catch (error) {
     setMessage(`Could not clear recent searches: ${error.message}`);
   }
@@ -755,10 +921,14 @@ favoriteButton.addEventListener('click', () => {
   const key = entry.kind === 'media' ? entry.url : `${entry.kind}:${entry.id}`;
   const saved = readLocalList(SAVED_KEY);
   if (saved.some((item) => item.key === key)) {
-    if (!writeLocalList(SAVED_KEY, saved.filter((item) => item.key !== key))) return;
+    const updated = saved.filter((item) => item.key !== key);
+    if (!writeLocalList(SAVED_KEY, updated)) return;
+    void syncAccountList('saved', updated);
     setMessage('Removed from saved items.');
   } else {
-    if (!writeLocalList(SAVED_KEY, [{ ...entry, key, savedAt: Date.now() }, ...saved])) return;
+    const updated = [{ ...entry, key, savedAt: Date.now() }, ...saved];
+    if (!writeLocalList(SAVED_KEY, updated)) return;
+    void syncAccountList('saved', updated);
     setMessage('Saved in this browser.');
   }
   updateFavoriteButton();
@@ -784,9 +954,85 @@ document.querySelector('#clear-data-button').addEventListener('click', () => {
     renderRecentSearches();
     updateFavoriteButton();
     apiKeyInput.value = '';
-    setMessage('Watch history, saved items, recent searches, and API key cleared.');
+    setMessage('Local data cleared. Synced account data remains in your account.');
   } catch (error) {
     setMessage(`Could not clear local data: ${error.message}`);
+  }
+});
+
+accountButton.addEventListener('click', () => { void openAccountDialog(); });
+document.querySelector('#close-account-button').addEventListener('click', () => accountDialog.close());
+document.querySelector('#toggle-account-mode').addEventListener('click', () => {
+  setAccountMode(accountMode === 'login' ? 'register' : 'login');
+  accountStatus.textContent = '';
+});
+document.querySelector('#show-reset-request').addEventListener('click', () => {
+  resetEmailInput.value = accountEmailInput.value;
+  setAccountForm('request-reset');
+  accountStatus.textContent = '';
+});
+document.querySelector('#back-to-sign-in').addEventListener('click', () => {
+  setAccountForm('auth');
+  accountStatus.textContent = '';
+});
+accountAuthForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  accountSubmitButton.disabled = true;
+  accountStatus.textContent = accountMode === 'login' ? 'Signing in…' : 'Creating account…';
+  try {
+    const endpoint = accountMode === 'login' ? '/api/auth/login' : '/api/auth/register';
+    const { user } = await accountRequest(endpoint, 'POST', {
+      email: accountEmailInput.value,
+      password: accountPasswordInput.value,
+    });
+    accountPasswordInput.value = '';
+    await finishAuthentication(user);
+  } catch (error) {
+    accountStatus.textContent = error.message;
+  } finally {
+    accountSubmitButton.disabled = false;
+  }
+});
+resetRequestForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  accountStatus.textContent = 'Requesting a reset link…';
+  try {
+    const result = await accountRequest('/api/auth/request-reset', 'POST', { email: resetEmailInput.value });
+    accountStatus.textContent = result.message;
+  } catch (error) {
+    accountStatus.textContent = error.message;
+  }
+});
+resetPasswordForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (newPasswordInput.value !== confirmPasswordInput.value) {
+    accountStatus.textContent = 'The passwords do not match.';
+    confirmPasswordInput.focus();
+    return;
+  }
+  accountStatus.textContent = 'Updating your password…';
+  try {
+    const { user } = await accountRequest('/api/auth/reset-password', 'POST', {
+      token: pendingResetToken,
+      password: newPasswordInput.value,
+    });
+    newPasswordInput.value = '';
+    confirmPasswordInput.value = '';
+    pendingResetToken = '';
+    await finishAuthentication(user);
+  } catch (error) {
+    accountStatus.textContent = error.message;
+  }
+});
+document.querySelector('#sign-out-button').addEventListener('click', async () => {
+  try {
+    await accountRequest('/api/auth/logout', 'POST');
+    setAccountUser(null);
+    setAccountMode('login');
+    setAccountForm('auth');
+    accountStatus.textContent = 'You are signed out. This device’s local library is unchanged.';
+  } catch (error) {
+    accountStatus.textContent = error.message;
   }
 });
 
@@ -893,3 +1139,5 @@ if (initialPlaylist && /^[A-Za-z0-9_-]{11,128}$/.test(initialPlaylist)) {
 }
 
 renderLibrary();
+renderRecentSearches();
+if (pendingResetToken) void openAccountDialog();

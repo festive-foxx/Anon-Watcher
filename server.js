@@ -3,6 +3,7 @@ const { isIP } = require('node:net');
 const { readFile } = require('node:fs/promises');
 const { resolve } = require('node:path');
 const { createServer } = require('node:http');
+const { createAccountService } = require('./account');
 
 const port = Number(process.env.PORT || 3000);
 const host = process.env.HOST || '127.0.0.1';
@@ -15,6 +16,7 @@ const publicDir = resolve(__dirname, 'public');
 const hlsJsPath = require.resolve('hls.js/dist/hls.min.js');
 const maxResponseBytes = 2 * 1024 * 1024;
 const requestTimeoutMs = 12000;
+const accountService = createAccountService();
 
 if (resolverUrl.protocol !== 'https:' || resolverUrl.username || resolverUrl.password) {
   throw new Error('ADULT_FILTER_DOH_URL must be an HTTPS URL without embedded credentials.');
@@ -302,6 +304,7 @@ function youtubeSearchItem(item) {
 const httpServer = createServer(async (request, response) => {
   try {
     const requestUrl = new URL(request.url, 'http://localhost');
+    if (await accountService.handle(request, response, requestUrl)) return;
     if (request.method === 'GET' && requestUrl.pathname === '/health') {
       return sendJson(response, 200, { status: 'ok' });
     }
@@ -400,6 +403,7 @@ const httpServer = createServer(async (request, response) => {
       response.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self' https://www.youtube.com; connect-src 'self' https:; img-src 'self' https://i.ytimg.com https://yt3.ggpht.com; media-src 'self' https: blob:; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'",
+        'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',
       });
@@ -434,6 +438,8 @@ const httpServer = createServer(async (request, response) => {
 });
 
 httpServer.listen(port, host, () => {
-  console.log(`Anon Watcher is ready at http://${host}:${port}`);
+  const address = httpServer.address();
+  const listeningPort = typeof address === 'object' && address ? address.port : port;
+  console.log(`Anon Watcher is ready at http://${host}:${listeningPort}`);
   console.log(`YouTube search ${youtubeApiKey ? 'is configured' : 'needs YOUTUBE_API_KEY'}; streams use ${invidiousOrigin.host}.`);
 });

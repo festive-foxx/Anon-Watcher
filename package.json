@@ -4,12 +4,15 @@
   "private": true,
   "description": "YouTube search with a custom HTML5 video player.",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
-    "hls.js": "^1.7.4"
+    "better-sqlite3": "^12.11.1",
+    "hls.js": "^1.7.4",
+    "nodemailer": "^10.6.5"
   }
 }
