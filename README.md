@@ -2,9 +2,9 @@
 
 Anon Watcher uses one input to search YouTube videos and playlists, play a YouTube URL or 11-character video ID, or play a direct MP4/HLS (`.m3u8`) URL. Playback appears above search results. Open a playlist and choose **Autoplay entire playlist** to play its videos in order; use **Loop playlist** in the player bar to restart the playlist after its last video.
 
-When signed out, watch history, saved videos, recent searches, and an optional YouTube Data API fallback key stay in browser `localStorage`. Signing in syncs saved items, watch history, and recent searches to the server account database. Passwords are stored as scrypt hashes; sessions use HTTP-only cookies. The fallback key remains browser-only and is sent directly to YouTube when server search is unavailable or over quota. YouTube playback uses the `youtube-nocookie.com` embed. Direct media is played by the browser; HLS support depends on the browser.
+When signed out, watch history, saved videos, recent searches, and an optional YouTube Data API fallback key stay in browser `localStorage`. Signing in syncs saved items, watch history, and recent searches to the server account database. Passwords are stored as scrypt hashes; sign-in uses a persistent, HTTP-only, SameSite cookie that is extended for 30 days when the site is opened. The browser never stores the account password or session token in `localStorage`. The fallback key remains browser-only and is sent directly to YouTube when server search is unavailable or over quota. YouTube playback uses the `youtube-nocookie.com` embed. Direct media is played by the browser; HLS support depends on the browser.
 
-Each playing YouTube video has a comments panel with separate YouTube and Anon Watcher views. YouTube comments require the server-side `YOUTUBE_API_KEY`; Anon Watcher comments are stored with the account database and can be posted by signed-in, active accounts. Existing account sessions are restored when the page loads.
+Each playing YouTube video has a comments panel with separate YouTube and Anon Watcher views. YouTube comments require the server-side `YOUTUBE_API_KEY`; Anon Watcher comments are stored with the account database and can be posted by signed-in, active accounts. Before storage, comments are checked for clear threats, harassment, incitement, exploitation-related content, links, contact information, and repetitive spam. The checks are pattern-based, so they can miss context or incorrectly flag content. Existing account sessions are restored when the page loads.
 
 Recent search terms are stored in browser `localStorage` (up to eight) and sync when signed in. Select a recent term to search again, or use **Clear** beside the recent searches to remove them. **Clear local data** in the Library removes this device's data; account-synced data remains on the server.
 
@@ -21,7 +21,3 @@ Registration requires an email address, a password of 12–128 characters, and a
 - `APP_BASE_URL`: public app URL used to build reset links (for example, `https://watch.example.com/`).
 
 In production, set `NODE_ENV=production` to enable secure session cookies; serve the app over HTTPS. Password reset links expire after one hour. If SMTP is not configured, reset requests return an explicit configuration error.
-
-## Moderation and admin access
-
-The Account dialog shows an account's strike history, reasons, timestamps, and current restriction. Moderators can record one of the defined policy violation reasons and optional context in the Admin console. The first strike is a formal warning, the second is a seven-day suspension, and the third is a permanent ban. Admin statistics and the searchable account directory refresh every 10 seconds while the console is open.

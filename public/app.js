@@ -30,7 +30,6 @@ const message = document.querySelector('#message');
 const libraryDrawer = document.querySelector('#library-drawer');
 const libraryButton = document.querySelector('#library-button');
 const accountButton = document.querySelector('#account-button');
-const adminButton = document.querySelector('#admin-button');
 const accountDialog = document.querySelector('#account-dialog');
 const accountStatus = document.querySelector('#account-status');
 const accountGuestView = document.querySelector('#account-guest-view');
@@ -50,29 +49,17 @@ const accountModeration = document.querySelector('#account-moderation');
 const accountModerationHeading = document.querySelector('#account-moderation-heading');
 const accountModerationSummary = document.querySelector('#account-moderation-summary');
 const accountStrikeList = document.querySelector('#account-strike-list');
-const adminBootstrapForm = document.querySelector('#admin-bootstrap-form');
-const adminBootstrapToken = document.querySelector('#admin-bootstrap-token');
 const drawerBackdrop = document.querySelector('#drawer-backdrop');
 const settingsDialog = document.querySelector('#settings-dialog');
 const apiKeyInput = document.querySelector('#api-key-input');
 const settingsStatus = document.querySelector('#settings-status');
-const adminDialog = document.querySelector('#admin-dialog');
-const adminRefreshStatus = document.querySelector('#admin-refresh-status');
-const adminUserSearch = document.querySelector('#admin-user-search');
-const adminUserDirectory = document.querySelector('#admin-user-directory');
-const adminViolationList = document.querySelector('#admin-violation-list');
-const adminStrikeForm = document.querySelector('#admin-strike-form');
-const adminStrikeStatus = document.querySelector('#admin-strike-status');
-const adminTargetUserId = document.querySelector('#admin-target-user-id');
-const adminSelectedUser = document.querySelector('#admin-selected-user');
 const HISTORY_KEY = 'anon-watcher-history';
 const SAVED_KEY = 'anon-watcher-saved';
 const SEARCHES_KEY = 'anon-watcher-recent-searches';
 const API_KEY = 'anon-watcher-youtube-api-key';
 const ACCOUNT_OWNER_KEY = 'anon-watcher-library-owner';
-const TERMS_VERSION = '2026-12-09';
-const POLICIES_VERSION = '2026-12-09';
-const DESIGNATED_ADMIN_EMAIL = 'festivefox1234@gmail.com';
+const TERMS_VERSION = '2026-12-10';
+const POLICIES_VERSION = '2026-12-10';
 let currentMediaUrl = '';
 let currentVideoId = '';
 let currentPlaylistId = '';
@@ -93,9 +80,6 @@ let youtubeApiPlayer = null;
 let youtubePlaybackState = -1;
 let signedInUser = null;
 let accountMode = 'login';
-let adminRefreshTimer = null;
-let adminDashboardData = null;
-let refreshingAdminDashboard = false;
 let pendingResetToken = new URLSearchParams(window.location.hash.slice(1)).get('reset') || '';
 
 function setMessage(text) {
@@ -373,10 +357,6 @@ function setAccountUser(user) {
   accountGuestView.hidden = Boolean(user);
   accountSignedInView.hidden = !user;
   accountEmail.textContent = user?.email || '';
-  adminButton.hidden = !user?.isAdmin;
-  adminBootstrapForm.hidden = !user
-    || user.isAdmin
-    || user.email !== DESIGNATED_ADMIN_EMAIL;
   accountModeration.hidden = !user || user.strikeCount === 0;
   accountStrikeList.replaceChildren();
   if (!user || user.strikeCount === 0) return;
@@ -492,134 +472,6 @@ async function finishAuthentication(user) {
   } catch (error) {
     accountStatus.textContent = `Signed in, but library sync failed: ${error.message}. Reopen Account to retry.`;
   }
-}
-
-function appendAdminStrikeHistory(container, strikes) {
-  if (!strikes.length) {
-    const empty = document.createElement('p');
-    empty.className = 'admin-muted';
-    empty.textContent = 'No strikes recorded.';
-    container.append(empty);
-    return;
-  }
-  const list = document.createElement('ol');
-  for (const strike of strikes) {
-    const item = document.createElement('li');
-    const summary = document.createElement('strong');
-    summary.textContent = `Strike ${strike.strike_number} · ${strike.reason}`;
-    const timestamp = document.createElement('time');
-    timestamp.dateTime = new Date(strike.created_at).toISOString();
-    timestamp.textContent = new Date(strike.created_at).toLocaleString();
-    item.append(summary, timestamp);
-    if (strike.details) {
-      const details = document.createElement('p');
-      details.textContent = strike.details;
-      item.append(details);
-    }
-    list.append(item);
-  }
-  container.append(list);
-}
-
-function renderAdminUsers() {
-  adminUserDirectory.replaceChildren();
-  if (!adminDashboardData) return;
-  const query = adminUserSearch.value.trim().toLocaleLowerCase();
-  const users = adminDashboardData.users.filter((user) => (
-    `${user.email} ${user.status} ${user.strikes.map((strike) => strike.reason).join(' ')}`
-      .toLocaleLowerCase().includes(query)
-  ));
-  if (!users.length) {
-    const empty = document.createElement('p');
-    empty.className = 'admin-muted';
-    empty.textContent = 'No users match that search.';
-    adminUserDirectory.append(empty);
-    return;
-  }
-  for (const user of users) {
-    const card = document.createElement('article');
-    card.className = 'admin-user-card';
-    const heading = document.createElement('div');
-    heading.className = 'admin-user-heading';
-    const email = document.createElement('strong');
-    email.textContent = user.email;
-    const status = document.createElement('span');
-    status.className = `admin-status admin-status-${user.status}`;
-    status.textContent = user.status;
-    heading.append(email, status);
-    const metadata = document.createElement('p');
-    metadata.textContent = `Joined ${new Date(user.createdAt).toLocaleDateString()} · ${user.strikeCount} strike${user.strikeCount === 1 ? '' : 's'} · Terms ${user.termsVersion || 'not recorded'} · Policies ${user.policiesVersion || 'not recorded'}`;
-    const choose = document.createElement('button');
-    choose.className = 'result-action';
-    choose.type = 'button';
-    choose.textContent = user.id === signedInUser?.id ? 'Your admin account' : 'Select for strike';
-    choose.disabled = user.status === 'banned' || user.id === signedInUser?.id;
-    choose.addEventListener('click', () => {
-      adminTargetUserId.value = String(user.id);
-      adminSelectedUser.textContent = `Selected account: ${user.email} · next strike ${user.strikeCount + 1}`;
-      adminStrikeStatus.textContent = '';
-      document.querySelector('#admin-violation-reason').focus();
-    });
-    const history = document.createElement('div');
-    history.className = 'admin-user-strikes';
-    appendAdminStrikeHistory(history, user.strikes);
-    card.append(heading, metadata, history, choose);
-    adminUserDirectory.append(card);
-  }
-}
-
-function renderAdminViolations(violations) {
-  adminViolationList.replaceChildren();
-  if (!violations.length) {
-    const empty = document.createElement('p');
-    empty.className = 'admin-muted';
-    empty.textContent = 'No policy violations have been recorded.';
-    adminViolationList.append(empty);
-    return;
-  }
-  for (const violation of violations) {
-    const item = document.createElement('article');
-    item.className = 'admin-violation';
-    const heading = document.createElement('strong');
-    heading.textContent = `Strike ${violation.strike_number} · ${violation.user_email} · ${violation.reason}`;
-    const timestamp = document.createElement('time');
-    timestamp.dateTime = new Date(violation.created_at).toISOString();
-    timestamp.textContent = new Date(violation.created_at).toLocaleString();
-    const moderator = document.createElement('span');
-    moderator.textContent = `Recorded by ${violation.admin_email}`;
-    item.append(heading, timestamp, moderator);
-    if (violation.details) {
-      const details = document.createElement('p');
-      details.textContent = violation.details;
-      item.append(details);
-    }
-    adminViolationList.append(item);
-  }
-}
-
-async function refreshAdminDashboard() {
-  if (refreshingAdminDashboard || !adminDialog.open) return;
-  refreshingAdminDashboard = true;
-  try {
-    adminDashboardData = await accountRequest('/api/admin/dashboard');
-    document.querySelector('#admin-active-users').textContent = String(adminDashboardData.activeUsers);
-    document.querySelector('#admin-total-users').textContent = String(adminDashboardData.users.length);
-    document.querySelector('#admin-total-violations').textContent = String(adminDashboardData.totalViolations);
-    renderAdminUsers();
-    renderAdminViolations(adminDashboardData.violations);
-    adminRefreshStatus.textContent = `Updated ${new Date(adminDashboardData.generatedAt).toLocaleTimeString()}. Refreshes every 10 seconds.`;
-  } catch (error) {
-    adminRefreshStatus.textContent = `Could not refresh the admin console: ${error.message}`;
-  } finally {
-    refreshingAdminDashboard = false;
-  }
-}
-
-function openAdminDialog() {
-  if (!signedInUser?.isAdmin) return;
-  adminDialog.showModal();
-  void refreshAdminDashboard();
-  if (!adminRefreshTimer) adminRefreshTimer = setInterval(() => { void refreshAdminDashboard(); }, 10000);
 }
 
 function normalizeApiItem(item) {
@@ -1339,18 +1191,6 @@ accountAuthForm.addEventListener('submit', async (event) => {
     accountSubmitButton.disabled = false;
   }
 });
-adminBootstrapForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  accountStatus.textContent = 'Activating admin access…';
-  try {
-    const { user } = await accountRequest('/api/admin/bootstrap', 'POST', { token: adminBootstrapToken.value });
-    adminBootstrapToken.value = '';
-    setAccountUser(user);
-    accountStatus.textContent = 'Admin access activated. You can now open the moderation console.';
-  } catch (error) {
-    accountStatus.textContent = error.message;
-  }
-});
 resetRequestForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   accountStatus.textContent = 'Requesting a reset link…';
@@ -1393,47 +1233,6 @@ document.querySelector('#sign-out-button').addEventListener('click', async () =>
     accountStatus.textContent = error.message;
   }
 });
-adminButton.addEventListener('click', openAdminDialog);
-document.querySelector('#close-admin-button').addEventListener('click', () => adminDialog.close());
-adminDialog.addEventListener('close', () => {
-  if (adminRefreshTimer) clearInterval(adminRefreshTimer);
-  adminRefreshTimer = null;
-});
-adminUserSearch.addEventListener('input', renderAdminUsers);
-adminStrikeForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (!adminTargetUserId.value) {
-    adminStrikeStatus.textContent = 'Select a user from the directory first.';
-    return;
-  }
-  const submitButton = adminStrikeForm.querySelector('button[type="submit"]');
-  submitButton.disabled = true;
-  adminStrikeStatus.textContent = 'Recording policy violation…';
-  try {
-    const result = await accountRequest(
-      `/api/admin/users/${encodeURIComponent(adminTargetUserId.value)}/strikes`,
-      'POST',
-      {
-        reason: document.querySelector('#admin-violation-reason').value,
-        details: document.querySelector('#admin-violation-details').value,
-      },
-    );
-    adminStrikeStatus.textContent = result.status === 'banned'
-      ? 'Strike 3 recorded. The account is permanently banned.'
-      : result.status === 'suspended'
-        ? 'Strike 2 recorded. The account is suspended for seven days.'
-        : 'Strike 1 recorded. A formal warning has been issued.';
-    adminStrikeForm.reset();
-    adminTargetUserId.value = '';
-    adminSelectedUser.textContent = 'Select a user from the directory above.';
-    await refreshAdminDashboard();
-  } catch (error) {
-    adminStrikeStatus.textContent = error.message;
-  } finally {
-    submitButton.disabled = false;
-  }
-});
-
 document.querySelector('#settings-button').addEventListener('click', () => {
   try {
     apiKeyInput.value = localStorage.getItem(API_KEY) || '';

@@ -77,8 +77,8 @@ test('accounts register, authenticate, sync library data, and logout securely', 
           const registration = await request('/api/auth/register', 'POST', {
             email: 'reset@example.com',
             password: 'a secure original password',
-            termsVersion: '2026-12-09',
-            policiesVersion: '2026-12-09',
+            termsVersion: '2026-12-10',
+            policiesVersion: '2026-12-10',
           });
           const oldCookie = registration.headers.get('set-cookie').split(';', 1)[0];
           const resetRequest = await request('/api/auth/request-reset', 'POST', { email: 'reset@example.com' });
@@ -144,28 +144,29 @@ test('accounts register, authenticate, sync library data, and logout securely', 
     const registration = await request('/api/auth/register', 'POST', {
       email: 'Watcher@example.com',
       password: 'a secure test password',
-      termsVersion: '2026-12-09',
-      policiesVersion: '2026-12-09',
+      termsVersion: '2026-12-10',
+      policiesVersion: '2026-12-10',
     });
     assert.equal(registration.status, 201);
     const setCookie = registration.headers.get('set-cookie');
     assert.match(setCookie, /HttpOnly/);
     assert.match(setCookie, /SameSite=Strict/);
+    assert.match(setCookie, /Max-Age=2592000/);
     const cookie = setCookie.split(';', 1)[0];
 
     const duplicate = await request('/api/auth/register', 'POST', {
       email: 'watcher@example.com',
       password: 'a secure test password',
-      termsVersion: '2026-12-09',
-      policiesVersion: '2026-12-09',
+      termsVersion: '2026-12-10',
+      policiesVersion: '2026-12-10',
     });
     assert.equal(duplicate.status, 409);
 
     const identity = await request('/api/auth/me', 'GET', undefined, cookie);
     const identityUser = (await identity.json()).user;
     assert.equal(identityUser.email, 'watcher@example.com');
-    assert.equal(identityUser.termsVersion, '2026-12-09');
-    assert.equal(identityUser.policiesVersion, '2026-12-09');
+    assert.equal(identityUser.termsVersion, '2026-12-10');
+    assert.equal(identityUser.policiesVersion, '2026-12-10');
     assert.equal(identityUser.status, 'active');
 
     const save = await request('/api/account/library', 'PUT', {
@@ -211,101 +212,6 @@ test('accounts register, authenticate, sync library data, and logout securely', 
   }
 });
 
-test('admin bootstrap is one-time and moderation strikes enforce warning, suspension, and ban', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'anon-watcher-moderation-'));
-  const service = createAccountService({
-    databasePath: join(directory, 'accounts.sqlite'),
-    adminBootstrapToken: 'one-time-test-bootstrap-secret-with-32-chars',
-  });
-  const server = createServer(async (request, response) => {
-    const url = new URL(request.url, 'http://localhost');
-    if (!await service.handle(request, response, url)) response.writeHead(404).end();
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const origin = `http://127.0.0.1:${address.port}`;
-  const request = (path, method = 'GET', body, cookie = '') => fetch(`${origin}${path}`, {
-    method,
-    headers: {
-      ...(method === 'GET' ? {} : { 'x-requested-with': 'AnonWatcher' }),
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-      ...(cookie ? { cookie } : {}),
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-
-  try {
-    const missingConsent = await request('/api/auth/register', 'POST', {
-      email: 'victim@example.com',
-      password: 'a secure test password',
-    });
-    assert.equal(missingConsent.status, 400);
-
-    const adminRegistration = await request('/api/auth/register', 'POST', {
-      email: 'FestiveFox1234@gmail.com',
-      password: 'a secure admin test password',
-      termsVersion: '2026-12-09',
-      policiesVersion: '2026-12-09',
-    });
-    const adminCookie = adminRegistration.headers.get('set-cookie').split(';', 1)[0];
-    assert.equal((await adminRegistration.json()).user.isAdmin, false);
-
-    const invalidBootstrap = await request('/api/admin/bootstrap', 'POST', { token: 'wrong-token' }, adminCookie);
-    assert.equal(invalidBootstrap.status, 403);
-    const activation = await request('/api/admin/bootstrap', 'POST', {
-      token: 'one-time-test-bootstrap-secret-with-32-chars',
-    }, adminCookie);
-    assert.equal(activation.status, 200);
-    assert.equal((await activation.json()).user.isAdmin, true);
-    const reusedActivation = await request('/api/admin/bootstrap', 'POST', {
-      token: 'one-time-test-bootstrap-secret-with-32-chars',
-    }, adminCookie);
-    assert.equal(reusedActivation.status, 409);
-
-    const victimRegistration = await request('/api/auth/register', 'POST', {
-      email: 'victim@example.com',
-      password: 'a secure victim test password',
-      termsVersion: '2026-12-09',
-      policiesVersion: '2026-12-09',
-    });
-    const victimCookie = victimRegistration.headers.get('set-cookie').split(';', 1)[0];
-    const victimId = (await victimRegistration.json()).user.id;
-    const noAdminAccess = await request('/api/admin/dashboard', 'GET', undefined, victimCookie);
-    assert.equal(noAdminAccess.status, 403);
-
-    const violations = [
-      { status: 'active', strikeNumber: 1 },
-      { status: 'suspended', strikeNumber: 2 },
-      { status: 'banned', strikeNumber: 3 },
-    ];
-    for (const violation of violations) {
-      const response = await request(`/api/admin/users/${victimId}/strikes`, 'POST', {
-        reason: 'Harassment or bullying',
-        details: `Test strike ${violation.strikeNumber}`,
-      }, adminCookie);
-      assert.equal(response.status, 201);
-      const result = await response.json();
-      assert.equal(result.strikeNumber, violation.strikeNumber);
-      assert.equal(result.status, violation.status);
-    }
-
-    const dashboardResponse = await request('/api/admin/dashboard', 'GET', undefined, adminCookie);
-    const dashboard = await dashboardResponse.json();
-    assert.equal(dashboard.totalViolations, 3);
-    assert.equal(dashboard.activeUsers, 1);
-    const victim = dashboard.users.find((user) => user.id === victimId);
-    assert.equal(victim.status, 'banned');
-    assert.equal(victim.strikes.length, 3);
-    assert.equal(victim.strikes[0].reason, 'Harassment or bullying');
-    const bannedLibrary = await request('/api/account/library', 'GET', undefined, victimCookie);
-    assert.equal(bannedLibrary.status, 403);
-  } finally {
-    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    service.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
 test('sessions survive service restarts and Anon Watcher comments require an active account', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'anon-watcher-comments-'));
   const databasePath = join(directory, 'accounts.sqlite');
@@ -333,11 +239,17 @@ test('sessions survive service restarts and Anon Watcher comments require an act
   });
 
   try {
+    const missingConsent = await request('/api/auth/register', 'POST', {
+      email: 'comments@example.com',
+      password: 'a secure comments password',
+    });
+    assert.equal(missingConsent.status, 400);
+
     const registration = await request('/api/auth/register', 'POST', {
       email: 'comments@example.com',
       password: 'a secure comments password',
-      termsVersion: '2026-12-09',
-      policiesVersion: '2026-12-09',
+      termsVersion: '2026-12-10',
+      policiesVersion: '2026-12-10',
     });
     const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
     const videoId = 'abcdefghijk';
@@ -345,6 +257,22 @@ test('sessions survive service restarts and Anon Watcher comments require an act
       body: 'Should not be accepted',
     });
     assert.equal(unauthorizedPost.status, 401);
+
+    for (const body of [
+      'I will kill you.',
+      'You should die.',
+      'People should be killed.',
+      'Content involving a child and sexual material.',
+      'Contact me at private.person@example.com',
+      'Call me at (415) 555-0134',
+      'Visit ｈｔｔｐｓ://example.com',
+      'Visit example.com',
+      'spam '.repeat(6).trim(),
+    ]) {
+      const blocked = await request(`/api/videos/${videoId}/comments/anon`, 'POST', { body }, cookie);
+      assert.equal(blocked.status, 422, body);
+      assert.match((await blocked.json()).error, /Automated moderation blocked this comment/);
+    }
 
     const post = await request(`/api/videos/${videoId}/comments/anon`, 'POST', {
       body: 'A helpful comment',
@@ -363,6 +291,9 @@ test('sessions survive service restarts and Anon Watcher comments require an act
 
     const identity = await request('/api/auth/me', 'GET', undefined, cookie);
     assert.equal((await identity.json()).user.email, 'comments@example.com');
+    assert.match(identity.headers.get('set-cookie'), /Max-Age=2592000/);
+    const removedAdminConsole = await request('/api/admin/dashboard');
+    assert.equal(removedAdminConsole.status, 404);
     const comments = await request(`/api/videos/${videoId}/comments/anon`);
     assert.deepEqual((await comments.json()).comments.map((comment) => comment.body), ['A helpful comment']);
     const emptyPost = await request(`/api/videos/${videoId}/comments/anon`, 'POST', { body: '  ' }, cookie);
