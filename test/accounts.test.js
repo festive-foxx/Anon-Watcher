@@ -305,3 +305,71 @@ test('admin bootstrap is one-time and moderation strikes enforce warning, suspen
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('sessions survive service restarts and Anon Watcher comments require an active account', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'anon-watcher-comments-'));
+  const databasePath = join(directory, 'accounts.sqlite');
+  let service = createAccountService({ databasePath });
+  let server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    if (!await service.handle(request, response, url)) response.writeHead(404).end();
+  });
+  const listen = async () => {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const closeServer = async () => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  });
+  let origin = await listen();
+  const request = (path, method = 'GET', body, cookie = '') => fetch(`${origin}${path}`, {
+    method,
+    headers: {
+      ...(method === 'GET' ? {} : { 'x-requested-with': 'AnonWatcher' }),
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(cookie ? { cookie } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+  try {
+    const registration = await request('/api/auth/register', 'POST', {
+      email: 'comments@example.com',
+      password: 'a secure comments password',
+      termsVersion: '2026-12-09',
+      policiesVersion: '2026-12-09',
+    });
+    const cookie = registration.headers.get('set-cookie').split(';', 1)[0];
+    const videoId = 'abcdefghijk';
+    const unauthorizedPost = await request(`/api/videos/${videoId}/comments/anon`, 'POST', {
+      body: 'Should not be accepted',
+    });
+    assert.equal(unauthorizedPost.status, 401);
+
+    const post = await request(`/api/videos/${videoId}/comments/anon`, 'POST', {
+      body: 'A helpful comment',
+    }, cookie);
+    assert.equal(post.status, 201);
+    assert.equal((await post.json()).comment.body, 'A helpful comment');
+
+    await closeServer();
+    service.close();
+    service = createAccountService({ databasePath });
+    server = createServer(async (incoming, response) => {
+      const url = new URL(incoming.url, 'http://localhost');
+      if (!await service.handle(incoming, response, url)) response.writeHead(404).end();
+    });
+    origin = await listen();
+
+    const identity = await request('/api/auth/me', 'GET', undefined, cookie);
+    assert.equal((await identity.json()).user.email, 'comments@example.com');
+    const comments = await request(`/api/videos/${videoId}/comments/anon`);
+    assert.deepEqual((await comments.json()).comments.map((comment) => comment.body), ['A helpful comment']);
+    const emptyPost = await request(`/api/videos/${videoId}/comments/anon`, 'POST', { body: '  ' }, cookie);
+    assert.equal(emptyPost.status, 400);
+  } finally {
+    if (server.listening) await closeServer();
+    service.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

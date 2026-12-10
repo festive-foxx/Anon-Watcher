@@ -14,6 +14,11 @@ const player = document.querySelector('#media-player');
 let youtubePlayer = document.querySelector('#youtube-player');
 const emptyPlayer = document.querySelector('#empty-player');
 const playerBar = document.querySelector('#player-bar');
+const commentsPanel = document.querySelector('#comments-panel');
+const commentsStatus = document.querySelector('#comments-status');
+const commentsList = document.querySelector('#comments-list');
+const commentForm = document.querySelector('#comment-form');
+const commentInput = document.querySelector('#comment-input');
 const videoLabel = document.querySelector('#video-label');
 const sourceLabel = document.querySelector('#source-label');
 const shareButton = document.querySelector('#share-button');
@@ -72,6 +77,8 @@ let currentMediaUrl = '';
 let currentVideoId = '';
 let currentPlaylistId = '';
 let currentTitle = '';
+let currentCommentSource = 'youtube';
+let commentsRequestId = 0;
 let playlistLoopEnabled = false;
 let hlsPlayer = null;
 let cancelHlsStartup = null;
@@ -93,6 +100,100 @@ let pendingResetToken = new URLSearchParams(window.location.hash.slice(1)).get('
 
 function setMessage(text) {
   message.textContent = text;
+}
+
+function updateCommentFormVisibility() {
+  const canPost = currentCommentSource === 'anon' && signedInUser?.status === 'active';
+  commentForm.hidden = !canPost;
+  if (commentsPanel && !commentsPanel.hidden && currentCommentSource === 'anon') {
+    if (!canPost && !commentsStatus.textContent) {
+      commentsStatus.textContent = signedInUser
+        ? 'Commenting is unavailable while this account is restricted.'
+        : 'Sign in to post Anon Watcher comments.';
+    } else if (canPost && /^(Sign in to post|Commenting is unavailable)/.test(commentsStatus.textContent)) {
+      commentsStatus.textContent = '';
+    }
+  }
+}
+
+function hideComments() {
+  commentsRequestId += 1;
+  commentsPanel.hidden = true;
+  commentsStatus.textContent = '';
+  commentsList.replaceChildren();
+  commentForm.hidden = true;
+}
+
+function renderComments(comments, source) {
+  commentsList.replaceChildren();
+  if (!comments.length) {
+    const empty = document.createElement('p');
+    empty.className = 'comments-status';
+    empty.textContent = 'No comments yet.';
+    commentsList.append(empty);
+    return;
+  }
+  for (const comment of comments) {
+    const item = document.createElement('article');
+    item.className = 'comment-item';
+    const meta = document.createElement('div');
+    meta.className = 'comment-meta';
+    const author = document.createElement('strong');
+    author.textContent = comment.author || 'Viewer';
+    meta.append(author);
+    const timestamp = source === 'youtube' ? comment.publishedAt : comment.createdAt;
+    if (timestamp) {
+      const time = document.createElement('time');
+      const date = new Date(timestamp);
+      if (!Number.isNaN(date.getTime())) {
+        time.dateTime = date.toISOString();
+        time.textContent = date.toLocaleString();
+        meta.append(time);
+      }
+    }
+    if (source === 'youtube' && comment.likeCount) {
+      const likes = document.createElement('span');
+      likes.textContent = `${comment.likeCount} likes`;
+      meta.append(likes);
+    }
+    if (source === 'youtube' && comment.replyCount) {
+      const replies = document.createElement('span');
+      replies.textContent = `${comment.replyCount} replies`;
+      meta.append(replies);
+    }
+    const body = document.createElement('p');
+    body.className = 'comment-body';
+    body.textContent = comment.body;
+    item.append(meta, body);
+    commentsList.append(item);
+  }
+}
+
+async function loadVideoComments() {
+  if (!currentVideoId) return;
+  const videoId = currentVideoId;
+  const source = currentCommentSource;
+  const requestId = ++commentsRequestId;
+  commentsStatus.textContent = 'Loading comments…';
+  commentsList.replaceChildren();
+  updateCommentFormVisibility();
+  try {
+    const result = await requestJson(`/api/videos/${encodeURIComponent(videoId)}/comments/${source}`);
+    if (requestId !== commentsRequestId || videoId !== currentVideoId || source !== currentCommentSource) return;
+    commentsStatus.textContent = '';
+    updateCommentFormVisibility();
+    renderComments(result.comments || [], source);
+  } catch (error) {
+    if (requestId !== commentsRequestId) return;
+    commentsStatus.textContent = source === 'youtube' && error.status === 503
+      ? 'YouTube comments require a configured YouTube Data API key.'
+      : error.message;
+  }
+}
+
+function showVideoComments() {
+  commentsPanel.hidden = false;
+  void loadVideoComments();
 }
 
 function readLocalList(key) {
@@ -268,6 +369,7 @@ async function syncAccountList(kind, entries) {
 
 function setAccountUser(user) {
   signedInUser = user;
+  updateCommentFormVisibility();
   accountGuestView.hidden = Boolean(user);
   accountSignedInView.hidden = !user;
   accountEmail.textContent = user?.email || '';
@@ -882,6 +984,7 @@ function showMedia(url, title = '', updateUrl = true, mediaType = 'mp4') {
   currentMediaUrl = url.toString();
   currentVideoId = '';
   currentPlaylistId = '';
+  hideComments();
   currentTitle = title || url.pathname.split('/').filter(Boolean).pop() || url.hostname;
   loopPlaylistButton.hidden = true;
   videoLabel.textContent = currentTitle;
@@ -953,6 +1056,7 @@ function showYouTubeVideo(videoId, title = '', updateUrl = true) {
   stopDirectPlayback();
   currentVideoId = videoId;
   currentPlaylistId = '';
+  showVideoComments();
   currentMediaUrl = `https://www.youtube.com/watch?v=${videoId}`;
   currentTitle = title || 'YouTube video';
   loopPlaylistButton.hidden = true;
@@ -984,6 +1088,7 @@ function playPlaylist(playlistId, title = '', updateUrl = true, scrollToPlayer =
   stopDirectPlayback();
   currentVideoId = '';
   currentPlaylistId = playlistId;
+  hideComments();
   currentMediaUrl = '';
   currentTitle = title || 'YouTube playlist';
   videoLabel.textContent = currentTitle;
@@ -1037,6 +1142,7 @@ function clearMedia(updateUrl = true) {
   currentMediaUrl = '';
   currentVideoId = '';
   currentPlaylistId = '';
+  hideComments();
   currentTitle = '';
   loopPlaylistButton.hidden = true;
   videoLabel.textContent = 'Open a video';
@@ -1152,6 +1258,37 @@ theaterButton.addEventListener('click', () => {
 libraryButton.addEventListener('click', openLibrary);
 document.querySelector('#close-library-button').addEventListener('click', closeLibrary);
 drawerBackdrop.addEventListener('click', closeLibrary);
+document.querySelectorAll('.comment-source-button').forEach((button) => {
+  button.addEventListener('click', () => {
+    currentCommentSource = button.dataset.commentSource;
+    for (const sourceButton of document.querySelectorAll('.comment-source-button')) {
+      const selected = sourceButton === button;
+      sourceButton.classList.toggle('is-selected', selected);
+      sourceButton.setAttribute('aria-pressed', String(selected));
+    }
+    updateCommentFormVisibility();
+    void loadVideoComments();
+  });
+});
+commentForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!currentVideoId || !signedInUser || signedInUser.status !== 'active') return;
+  const submitButton = commentForm.querySelector('button[type="submit"]');
+  const videoId = currentVideoId;
+  submitButton.disabled = true;
+  commentsStatus.textContent = 'Posting comment…';
+  try {
+    await accountRequest(`/api/videos/${encodeURIComponent(videoId)}/comments/anon`, 'POST', {
+      body: commentInput.value,
+    });
+    commentInput.value = '';
+    if (videoId === currentVideoId && currentCommentSource === 'anon') await loadVideoComments();
+  } catch (error) {
+    commentsStatus.textContent = error.message;
+  } finally {
+    submitButton.disabled = false;
+  }
+});
 document.querySelector('#clear-data-button').addEventListener('click', () => {
   try {
     localStorage.removeItem(HISTORY_KEY);
@@ -1331,6 +1468,17 @@ function isTypingTarget(target) {
     && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(target.tagName));
 }
 
+async function restoreAccountSession() {
+  try {
+    const { user } = await accountRequest('/api/auth/me');
+    if (!user) return;
+    setAccountUser(user);
+    if (user.status === 'active') await syncAccountLibrary(user);
+  } catch (error) {
+    accountStatus.textContent = error.message;
+  }
+}
+
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
   const key = event.key.toLowerCase();
@@ -1402,3 +1550,4 @@ if (initialPlaylist && /^[A-Za-z0-9_-]{11,128}$/.test(initialPlaylist)) {
 renderLibrary();
 renderRecentSearches();
 if (pendingResetToken) void openAccountDialog();
+else void restoreAccountSession();

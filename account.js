@@ -220,6 +220,15 @@ function createAccountService(options = {}) {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, kind)
     );
+    CREATE TABLE IF NOT EXISTS video_comments (
+      id INTEGER PRIMARY KEY,
+      video_id TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS video_comments_video_created
+      ON video_comments(video_id, created_at DESC, id DESC);
     CREATE TABLE IF NOT EXISTS password_resets (
       token_hash TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -331,8 +340,9 @@ function createAccountService(options = {}) {
 
   async function handle(request, response, requestUrl) {
     const { pathname } = requestUrl;
+    const anonCommentsMatch = pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{11})\/comments\/anon$/);
     if (!pathname.startsWith('/api/auth/') && !pathname.startsWith('/api/account/')
-      && !pathname.startsWith('/api/admin/')) return false;
+      && !pathname.startsWith('/api/admin/') && !anonCommentsMatch) return false;
     try {
       const method = request.method;
       const action = pathname.split('/').pop();
@@ -361,7 +371,9 @@ function createAccountService(options = {}) {
             VALUES (?, ?, ?, ?, ?, ?, ?)
           `).run(email, salt, passwordHash, acceptedAt, termsVersion, policiesVersion, acceptedAt);
         } catch (error) {
-          if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') throw createError('An account with that email already exists.', 409);
+          if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+            throw createError('An account with that email already exists. Sign in or use Forgot password.', 409);
+          }
           throw error;
         }
         const user = database.prepare(`
@@ -592,6 +604,45 @@ function createAccountService(options = {}) {
           ON CONFLICT(user_id, kind) DO UPDATE SET entries_json = excluded.entries_json, updated_at = excluded.updated_at
         `).run(user.id, body.kind, JSON.stringify(entries), Date.now());
         sendJson(response, 200, { saved: true });
+        return true;
+      }
+
+      if (method === 'GET' && anonCommentsMatch) {
+        const comments = database.prepare(`
+          SELECT id, user_id, body, created_at
+          FROM video_comments WHERE video_id = ?
+          ORDER BY created_at DESC, id DESC LIMIT 50
+        `).all(anonCommentsMatch[1]).map((comment) => ({
+          id: comment.id,
+          author: `Member ${comment.user_id}`,
+          body: comment.body,
+          createdAt: comment.created_at,
+        }));
+        sendJson(response, 200, { comments });
+        return true;
+      }
+
+      if (method === 'POST' && anonCommentsMatch) {
+        takeRateLimit(request, 'comment-post', 15);
+        const user = getUser(request);
+        if (!user) throw createError('Sign in to post an Anon Watcher comment.', 401);
+        if (user.status !== 'active') throw createError('Restricted accounts cannot post comments.', 403);
+        const body = await readJson(request);
+        if (typeof body.body !== 'string' || !body.body.trim() || body.body.trim().length > 1000) {
+          throw createError('Comments must contain 1 to 1000 characters.');
+        }
+        const createdAt = Date.now();
+        const result = database.prepare(`
+          INSERT INTO video_comments (video_id, user_id, body, created_at) VALUES (?, ?, ?, ?)
+        `).run(anonCommentsMatch[1], user.id, body.body.trim(), createdAt);
+        sendJson(response, 201, {
+          comment: {
+            id: result.lastInsertRowid,
+            author: `Member ${user.id}`,
+            body: body.body.trim(),
+            createdAt,
+          },
+        });
         return true;
       }
 

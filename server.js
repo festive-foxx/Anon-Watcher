@@ -334,6 +334,34 @@ const httpServer = createServer(async (request, response) => {
         nextPageToken: validatePageToken(results.nextPageToken || ''),
       });
     }
+    const youtubeCommentsMatch = requestUrl.pathname.match(/^\/api\/videos\/([A-Za-z0-9_-]{11})\/comments\/youtube$/);
+    if (request.method === 'GET' && youtubeCommentsMatch) {
+      const results = await fetchApiJson(youtubeApiUrl('commentThreads', {
+        part: 'snippet',
+        videoId: youtubeCommentsMatch[1],
+        maxResults: '20',
+        order: 'relevance',
+        textFormat: 'plainText',
+      }), { accept: 'application/json' }, 'YouTube comments');
+      if (!Array.isArray(results.items)) {
+        throw createError('YouTube returned an invalid comments response.', 502);
+      }
+      return sendJson(response, 200, {
+        comments: results.items.map((item) => {
+          const comment = item.snippet?.topLevelComment;
+          const snippet = comment?.snippet;
+          if (!snippet || typeof snippet.textDisplay !== 'string') return null;
+          return {
+            id: comment.id,
+            author: typeof snippet.authorDisplayName === 'string' ? snippet.authorDisplayName : 'YouTube user',
+            body: snippet.textDisplay,
+            likeCount: Number.isSafeInteger(snippet.likeCount) ? snippet.likeCount : 0,
+            publishedAt: typeof snippet.publishedAt === 'string' ? snippet.publishedAt : '',
+            replyCount: Number.isSafeInteger(item.snippet?.totalReplyCount) ? item.snippet.totalReplyCount : 0,
+          };
+        }).filter(Boolean),
+      });
+    }
     const playlistMatch = requestUrl.pathname.match(/^\/api\/playlists\/([A-Za-z0-9_-]{11,128})$/);
     if (request.method === 'GET' && playlistMatch) {
       const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');

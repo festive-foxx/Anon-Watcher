@@ -574,6 +574,141 @@ button {
   display: none;
 }
 
+.comments-panel {
+  padding: 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.comments-panel[hidden] {
+  display: none;
+}
+
+.comments-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.comments-heading .kicker {
+  margin: 0 0 2px;
+  font-size: 9px;
+}
+
+.comments-heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.comment-sources {
+  display: inline-flex;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+}
+
+.comment-source-button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.comment-source-button + .comment-source-button {
+  border-left: 1px solid var(--line);
+}
+
+.comment-source-button.is-selected {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.comments-status {
+  min-height: 1.5em;
+  margin: 12px 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.comments-list {
+  display: grid;
+}
+
+.comment-item {
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+
+.comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.comment-meta time,
+.comment-meta span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.comment-body {
+  margin: 5px 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+
+.comment-form {
+  display: grid;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.comment-form[hidden] {
+  display: none;
+}
+
+.comment-form label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.comment-form textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+
+.comment-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.comment-form-actions span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.comment-form-actions .watch-button {
+  min-height: 34px;
+}
+
 .now-playing {
   display: flex;
   align-items: center;
@@ -1234,6 +1369,15 @@ footer a,
     align-items: flex-start;
     flex-direction: column;
     padding: 8px 10px;
+  }
+
+  .comments-panel {
+    padding: 12px;
+  }
+
+  .comments-heading {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .player-actions {
