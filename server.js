@@ -480,3 +480,16 @@ httpServer.listen(port, host, () => {
   console.log(`Anon Watcher is ready at http://${host}:${listeningPort}`);
   console.log(`YouTube search ${youtubeApiKey ? 'is configured' : 'needs YOUTUBE_API_KEY'}; streams use ${invidiousOrigin.host}.`);
 });
+
+let shuttingDown = false;
+function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  httpServer.close(() => {
+    accountService.close();
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 5000).unref();
+}
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('SIGTERM', () => shutdown('SIGTERM'));

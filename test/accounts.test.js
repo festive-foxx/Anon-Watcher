@@ -292,6 +292,12 @@ test('sessions survive service restarts and Anon Watcher comments require an act
     const identity = await request('/api/auth/me', 'GET', undefined, cookie);
     assert.equal((await identity.json()).user.email, 'comments@example.com');
     assert.match(identity.headers.get('set-cookie'), /Max-Age=2592000/);
+    const loginAfterRestart = await request('/api/auth/login', 'POST', {
+      email: 'COMMENTS@example.com',
+      password: 'a secure comments password',
+    });
+    assert.equal(loginAfterRestart.status, 200);
+    assert.equal((await loginAfterRestart.json()).user.email, 'comments@example.com');
     const removedAdminConsole = await request('/api/admin/dashboard');
     assert.equal(removedAdminConsole.status, 404);
     const comments = await request(`/api/videos/${videoId}/comments/anon`);

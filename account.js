@@ -174,7 +174,8 @@ function normalizeLibrary(kind, entries) {
 }
 
 function createAccountService(options = {}) {
-  const databasePath = resolve(options.databasePath || process.env.ANON_WATCHER_DB || 'data/anon-watcher.sqlite');
+  const configuredDatabasePath = options.databasePath || process.env.ANON_WATCHER_DB;
+  const databasePath = resolve(configuredDatabasePath || resolve(__dirname, 'data/anon-watcher.sqlite'));
   mkdirSync(dirname(databasePath), { recursive: true });
   const database = new Database(databasePath);
   chmodSync(databasePath, 0o600);
