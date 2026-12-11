@@ -8,6 +8,8 @@ Each playing YouTube video has a comments panel with separate YouTube and Anon W
 
 Recent search terms are stored in browser `localStorage` (up to eight) and sync when signed in. Select a recent term to search again, or use **Clear** beside the recent searches to remove them. **Clear local data** in the Library removes this device's data; account-synced data remains on the server.
 
+The interface includes YouTube-style channel cards and Subscribe controls. Subscriptions sync to signed-in accounts and browser notifications can alert you to new uploads; notification permission must be granted in the browser, and checks run every 15 minutes while the app is open.
+
 YouTube search normally requires a server-side key. Set `YOUTUBE_API_KEY` before starting the Anon Watcher server, or add an optional fallback key in **Settings**. `GET /health` provides a lightweight server health check.
 
 ## Accounts

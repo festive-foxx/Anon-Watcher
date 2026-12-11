@@ -28,11 +28,16 @@ body {
 }
 
 .topbar {
-  height: 58px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: 64px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  backdrop-filter: blur(12px);
 }
 
 .brand {
@@ -136,8 +141,75 @@ h1 {
 .unified-search {
   margin-bottom: 14px;
   padding: 12px 14px;
+  border: 0;
+  background: transparent;
+}
+
+.channel-strip {
+  margin-bottom: 18px;
+  padding: 12px 0 6px;
+}
+
+.channel-strip-heading,
+.channel-list {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.channel-strip-heading {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.channel-strip-heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.channel-list {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.channel-card {
+  flex: 0 0 150px;
+  display: flex;
+  min-height: 72px;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
   border: 1px solid var(--line);
+  border-radius: 12px;
   background: var(--surface);
+}
+
+.channel-card strong {
+  max-width: 78px;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.channel-card > span:last-child {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.channel-avatar {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: #e5e5e5;
+  color: #111;
+  font-size: 18px;
+  font-weight: 800;
+  object-fit: cover;
 }
 
 .recent-searches {
@@ -222,7 +294,7 @@ h1 {
   height: 48px;
   padding: 0 14px;
   border: 1px solid #c8ccc5;
-  border-radius: 2px;
+  border-radius: 24px 0 0 24px;
   outline: 0;
   background: white;
   color: var(--ink);
@@ -240,7 +312,7 @@ h1 {
   width: 100px;
   padding: 0 9px;
   border: 1px solid #c8ccc5;
-  border-radius: 2px;
+  border-radius: 0;
   background: white;
   color: var(--ink);
   font: 11px 'DM Mono', 'Courier New', monospace;
@@ -259,7 +331,7 @@ button {
   height: 48px;
   padding: 0 16px;
   border: 0;
-  border-radius: 2px;
+  border-radius: 24px;
   background: var(--red);
   color: white;
   font-size: 13px;
@@ -306,12 +378,30 @@ button {
 
 .video-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px 16px;
 }
 
 .search-card {
   min-width: 0;
+}
+
+.search-card .subscribe-button {
+  margin-top: 7px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.search-card .subscribe-button[aria-pressed="true"] {
+  background: #e5e5e5;
+  color: #0f0f0f;
 }
 
 .result-thumb {
@@ -323,6 +413,7 @@ button {
   padding: 0;
   border: 0;
   background: #e4e6df;
+  border-radius: 10px;
   color: var(--red);
   cursor: pointer;
 }

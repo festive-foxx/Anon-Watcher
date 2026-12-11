@@ -56,6 +56,7 @@ const settingsStatus = document.querySelector('#settings-status');
 const HISTORY_KEY = 'anon-watcher-history';
 const SAVED_KEY = 'anon-watcher-saved';
 const SEARCHES_KEY = 'anon-watcher-recent-searches';
+const SUBSCRIPTIONS_KEY = 'anon-watcher-subscriptions';
 const API_KEY = 'anon-watcher-youtube-api-key';
 const ACCOUNT_OWNER_KEY = 'anon-watcher-library-owner';
 const TERMS_VERSION = '2026-12-10';
@@ -200,6 +201,139 @@ function writeLocalList(key, value) {
   }
 }
 
+function readSubscriptions() {
+  return readLocalList(SUBSCRIPTIONS_KEY)
+    .filter((entry) => typeof entry.channelId === 'string' && typeof entry.title === 'string')
+    .slice(0, 100);
+}
+
+function isSubscribed(channelId) {
+  return readSubscriptions().some((entry) => entry.channelId === channelId);
+}
+
+function renderChannelList() {
+  const channelList = document.querySelector('#channel-list');
+  if (!channelList) return;
+  channelList.replaceChildren();
+  const channels = readSubscriptions();
+  if (!channels.length) {
+    const featured = document.createElement('button');
+    featured.type = 'button';
+    featured.className = 'channel-card featured-channel';
+    featured.innerHTML = '<span class="channel-avatar">M</span><strong>Markiplier</strong><span>Subscribe</span>';
+    featured.addEventListener('click', () => {
+      void findFeaturedChannels();
+    });
+    channelList.append(featured);
+    return;
+  }
+  for (const channel of channels) {
+    const item = document.createElement('article');
+    item.className = 'channel-card';
+    let avatar;
+    if (channel.thumbnail) {
+      avatar = document.createElement('img');
+      avatar.className = 'channel-avatar';
+      avatar.src = channel.thumbnail;
+      avatar.alt = '';
+      avatar.referrerPolicy = 'no-referrer';
+    } else {
+      avatar = document.createElement('span');
+      avatar.className = 'channel-avatar';
+      avatar.textContent = channel.title.slice(0, 1).toUpperCase();
+    }
+    const title = document.createElement('strong');
+    title.textContent = channel.title;
+    const subscribed = document.createElement('span');
+    subscribed.textContent = 'Subscribed';
+    item.append(avatar, title, subscribed);
+    channelList.append(item);
+  }
+}
+
+async function findFeaturedChannels() {
+  try {
+    const result = await requestJson('/api/channels/search?q=Markiplier');
+    const markiplier = result.items?.[0];
+    if (!markiplier) return;
+    const channelList = document.querySelector('#channel-list');
+    channelList.replaceChildren();
+    const item = document.createElement('article');
+    item.className = 'channel-card';
+    const avatar = document.createElement('span');
+    avatar.className = 'channel-avatar';
+    avatar.textContent = 'M';
+    const title = document.createElement('strong');
+    title.textContent = markiplier.title;
+    const subscribe = document.createElement('button');
+    subscribe.type = 'button';
+    subscribe.className = 'subscribe-button';
+    subscribe.textContent = isSubscribed(markiplier.id) ? 'Subscribed' : 'Subscribe';
+    subscribe.addEventListener('click', () => void toggleSubscription({
+      channelId: markiplier.id,
+      title: markiplier.title,
+      thumbnail: markiplier.thumbnail,
+    }, subscribe));
+    item.append(avatar, title, subscribe);
+    channelList.append(item);
+  } catch (error) {
+    setMessage(error.message);
+  }
+}
+
+async function toggleSubscription(channel, button) {
+  const subscriptions = readSubscriptions();
+  const existing = subscriptions.find((entry) => entry.channelId === channel.channelId);
+  let updated;
+  if (existing) {
+    updated = subscriptions.filter((entry) => entry.channelId !== channel.channelId);
+  } else {
+    updated = [{ ...channel, latestVideoId: '' }, ...subscriptions];
+  }
+  if (!writeLocalList(SUBSCRIPTIONS_KEY, updated)) return;
+  void syncAccountList('subscriptions', updated);
+  renderLibrary();
+  renderChannelList();
+  if (button) {
+    button.textContent = existing ? 'Subscribe' : 'Subscribed';
+    button.setAttribute('aria-pressed', String(!existing));
+  }
+  if (!existing && 'Notification' in window) {
+    if (Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Browser notification permission is optional.
+      }
+    }
+    await checkSubscriptionUpdates(true);
+  }
+}
+
+async function checkSubscriptionUpdates(initialCheck = false) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  for (const subscription of readSubscriptions()) {
+    try {
+      const latest = await requestJson(`/api/channels/${encodeURIComponent(subscription.channelId)}/latest`);
+      if (!latest.videoId) continue;
+      const updated = readSubscriptions();
+      const entry = updated.find((item) => item.channelId === subscription.channelId);
+      if (!entry) continue;
+      if (entry.latestVideoId && entry.latestVideoId !== latest.videoId) {
+        new Notification(`${subscription.title} posted a new video`, {
+          body: latest.title,
+          icon: latest.thumbnail || undefined,
+        });
+      }
+      if (initialCheck || !entry.latestVideoId) entry.latestVideoId = latest.videoId;
+      writeLocalList(SUBSCRIPTIONS_KEY, updated);
+      void syncAccountList('subscriptions', updated);
+    } catch {
+      // A temporary YouTube API failure should not interrupt other subscriptions.
+    }
+  }
+}
+
 function parseYouTubeVideoId(value) {
   const trimmed = value.trim();
   if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
@@ -309,11 +443,14 @@ function mergeAccountLibrary(kind, localEntries, remoteEntries) {
   for (const entry of [...localEntries, ...remoteEntries]) {
     const key = kind === 'searches'
       ? `${entry.type}:${entry.query.toLocaleLowerCase()}`
+      : kind === 'subscriptions'
+        ? entry.channelId
       : accountLibraryKey(entry);
     if (!unique.has(key)) unique.set(key, entry);
   }
   const entries = [...unique.values()];
   if (kind === 'searches') return entries.slice(0, 8);
+  if (kind === 'subscriptions') return entries.slice(0, 100);
   const timestampKey = kind === 'saved' ? 'savedAt' : 'playedAt';
   entries.sort((a, b) => (b[timestampKey] || 0) - (a[timestampKey] || 0));
   return entries.slice(0, kind === 'saved' ? 250 : 50);
@@ -327,9 +464,16 @@ async function syncAccountLibrary(user) {
     saved: mergeAccountLibrary('saved', canMergeLocal ? readLocalList(SAVED_KEY) : [], remote.saved || []),
     history: mergeAccountLibrary('history', canMergeLocal ? readLocalList(HISTORY_KEY) : [], remote.history || []),
     searches: mergeAccountLibrary('searches', canMergeLocal ? readLocalList(SEARCHES_KEY) : [], remote.searches || []),
+    subscriptions: mergeAccountLibrary('subscriptions', canMergeLocal ? readLocalList(SUBSCRIPTIONS_KEY) : [], remote.subscriptions || []),
   };
   for (const [kind, entries] of Object.entries(lists)) {
-    const key = kind === 'saved' ? SAVED_KEY : kind === 'history' ? HISTORY_KEY : SEARCHES_KEY;
+    const key = kind === 'saved'
+      ? SAVED_KEY
+      : kind === 'history'
+        ? HISTORY_KEY
+        : kind === 'searches'
+          ? SEARCHES_KEY
+          : SUBSCRIPTIONS_KEY;
     if (!writeLocalList(key, entries)) throw new Error(`Could not store the synced ${kind} list in this browser.`);
   }
   localStorage.setItem(ACCOUNT_OWNER_KEY, String(user.id));
@@ -475,9 +619,22 @@ async function finishAuthentication(user) {
 }
 
 function normalizeApiItem(item) {
-  const kind = item.id?.kind === 'youtube#playlist' || item.id?.playlistId ? 'playlist' : 'video';
-  const id = kind === 'playlist' ? item.id?.playlistId : item.id?.videoId;
-  if (kind === 'playlist' ? !/^[A-Za-z0-9_-]{11,128}$/.test(id || '') : !/^[A-Za-z0-9_-]{11}$/.test(id || '')) {
+  const kind = item.id?.kind === 'youtube#playlist' || item.id?.playlistId
+    ? 'playlist'
+    : item.id?.kind === 'youtube#channel' || item.id?.channelId
+      ? 'channel'
+      : 'video';
+  const id = kind === 'playlist'
+    ? item.id?.playlistId
+    : kind === 'channel'
+      ? item.id?.channelId
+      : item.id?.videoId;
+  const validId = kind === 'playlist'
+    ? /^[A-Za-z0-9_-]{11,128}$/.test(id || '')
+    : kind === 'channel'
+      ? /^[A-Za-z0-9_-]{20,64}$/.test(id || '')
+      : /^[A-Za-z0-9_-]{11}$/.test(id || '');
+  if (!validId) {
     return null;
   }
   const thumbnails = item.snippet?.thumbnails || {};
@@ -487,6 +644,9 @@ function normalizeApiItem(item) {
     kind,
     title: typeof item.snippet?.title === 'string' ? item.snippet.title : 'Untitled',
     author: typeof item.snippet?.channelTitle === 'string' ? item.snippet.channelTitle : '',
+    channelId: typeof item.snippet?.channelId === 'string'
+      ? item.snippet.channelId
+      : kind === 'channel' ? id : '',
     thumbnail: /^https:\/\/(?:i\.ytimg\.com|yt3\.ggpht\.com)\//.test(thumbnail) ? thumbnail : '',
   };
 }
@@ -534,7 +694,9 @@ function makeResultCard(item) {
   card.className = 'search-card';
   const openItem = item.kind === 'playlist'
     ? () => browsePlaylist(item.id, item.title)
-    : () => playVideo(item.id, item.title);
+    : item.kind === 'channel'
+      ? () => startSearch(item.title, 'channel')
+      : () => playVideo(item.id, item.title);
   const thumbnail = document.createElement('button');
   thumbnail.className = 'result-thumb';
   thumbnail.type = 'button';
@@ -563,10 +725,30 @@ function makeResultCard(item) {
   author.className = 'result-author';
   author.textContent = item.author;
   card.append(thumbnail, title, author);
+  const channelId = item.kind === 'channel' ? item.id : item.channelId;
+  if (channelId) {
+    const subscribe = document.createElement('button');
+    subscribe.type = 'button';
+    subscribe.className = 'subscribe-button';
+    subscribe.textContent = isSubscribed(channelId) ? 'Subscribed' : 'Subscribe';
+    subscribe.setAttribute('aria-pressed', String(isSubscribed(channelId)));
+    subscribe.addEventListener('click', () => {
+      void toggleSubscription({
+        channelId,
+        title: item.kind === 'channel' ? item.title : item.author,
+        thumbnail: item.thumbnail,
+      }, subscribe);
+    });
+    card.append(subscribe);
+  }
   const action = document.createElement('button');
   action.type = 'button';
   action.className = 'result-action';
-  action.textContent = item.kind === 'playlist' ? 'Browse playlist' : 'Watch video';
+  action.textContent = item.kind === 'playlist'
+    ? 'Browse playlist'
+    : item.kind === 'channel'
+      ? 'View channel'
+      : 'Watch video';
   action.addEventListener('click', openItem);
   card.append(action);
   return card;
@@ -654,7 +836,7 @@ function startSearch(query, type = searchType.value, updateAddress = true) {
 function recordSearch(query, type) {
   const normalizedQuery = query.toLocaleLowerCase();
   const searches = readLocalList(SEARCHES_KEY)
-    .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist'].includes(entry.type))
+    .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist', 'channel'].includes(entry.type))
     .filter((entry) => entry.query.toLocaleLowerCase() !== normalizedQuery);
   searches.unshift({ query, type });
   const recent = searches.slice(0, 8);
@@ -666,7 +848,7 @@ function recordSearch(query, type) {
 
 function renderRecentSearches() {
   const searches = readLocalList(SEARCHES_KEY)
-    .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist'].includes(entry.type))
+    .filter((entry) => typeof entry.query === 'string' && ['all', 'video', 'playlist', 'channel'].includes(entry.type))
     .slice(0, 8);
   recentSearchList.replaceChildren();
   recentSearches.hidden = searches.length === 0;
@@ -773,6 +955,31 @@ function renderLibraryList(container, entries, saved) {
 }
 
 function renderLibrary() {
+  const subscriptionContainer = document.querySelector('#subscription-items');
+  subscriptionContainer.replaceChildren();
+  const subscriptions = readSubscriptions();
+  if (!subscriptions.length) {
+    const empty = document.createElement('p');
+    empty.className = 'library-empty';
+    empty.textContent = 'No channels subscribed yet.';
+    subscriptionContainer.append(empty);
+  } else {
+    for (const subscription of subscriptions) {
+      const row = document.createElement('div');
+      row.className = 'library-row';
+      const title = document.createElement('strong');
+      title.textContent = subscription.title;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'library-remove';
+      remove.textContent = 'Unsubscribe';
+      remove.addEventListener('click', () => {
+        void toggleSubscription(subscription);
+      });
+      row.append(title, remove);
+      subscriptionContainer.append(row);
+    }
+  }
   renderLibraryList(document.querySelector('#saved-items'), readLocalList(SAVED_KEY), true);
   renderLibraryList(document.querySelector('#history-items'), readLocalList(HISTORY_KEY), false);
 }
@@ -1108,6 +1315,7 @@ theaterButton.addEventListener('click', () => {
   theaterButton.textContent = enabled ? 'Exit theater' : 'Theater';
 });
 libraryButton.addEventListener('click', openLibrary);
+document.querySelector('#manage-subscriptions-button').addEventListener('click', openLibrary);
 document.querySelector('#close-library-button').addEventListener('click', closeLibrary);
 drawerBackdrop.addEventListener('click', closeLibrary);
 document.querySelectorAll('.comment-source-button').forEach((button) => {
@@ -1339,7 +1547,7 @@ if (initialVideo) {
 if (initialPlaylist && /^[A-Za-z0-9_-]{11,128}$/.test(initialPlaylist)) {
   browsePlaylist(initialPlaylist, 'Playlist', false);
 } else if (initialQuery) {
-  const initialType = ['all', 'video', 'playlist'].includes(parameters.get('type'))
+  const initialType = ['all', 'video', 'playlist', 'channel'].includes(parameters.get('type'))
     ? parameters.get('type')
     : 'all';
   input.value = initialQuery;
@@ -1348,5 +1556,9 @@ if (initialPlaylist && /^[A-Za-z0-9_-]{11,128}$/.test(initialPlaylist)) {
 
 renderLibrary();
 renderRecentSearches();
+renderChannelList();
+void findFeaturedChannels();
+void checkSubscriptionUpdates();
+setInterval(() => void checkSubscriptionUpdates(), 15 * 60 * 1000);
 if (pendingResetToken) void openAccountDialog();
 else void restoreAccountSession();

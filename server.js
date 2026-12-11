@@ -283,11 +283,21 @@ function validatePageToken(value) {
 }
 
 function youtubeSearchItem(item) {
-  const kind = item.id?.kind === 'youtube#playlist' ? 'playlist' : 'video';
-  const id = kind === 'playlist' ? item.id?.playlistId : item.id?.videoId;
+  const kind = item.id?.kind === 'youtube#playlist'
+    ? 'playlist'
+    : item.id?.kind === 'youtube#channel'
+      ? 'channel'
+      : 'video';
+  const id = kind === 'playlist'
+    ? item.id?.playlistId
+    : kind === 'channel'
+      ? item.id?.channelId
+      : item.id?.videoId;
   const validId = kind === 'playlist'
     ? /^[A-Za-z0-9_-]{11,128}$/.test(id || '')
-    : /^[A-Za-z0-9_-]{11}$/.test(id || '');
+    : kind === 'channel'
+      ? /^[A-Za-z0-9_-]{20,64}$/.test(id || '')
+      : /^[A-Za-z0-9_-]{11}$/.test(id || '');
   if (!validId) return null;
   const thumbnails = item.snippet?.thumbnails || {};
   const thumbnail = thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '';
@@ -296,6 +306,7 @@ function youtubeSearchItem(item) {
     kind,
     title: typeof item.snippet?.title === 'string' ? item.snippet.title : 'Untitled',
     author: typeof item.snippet?.channelTitle === 'string' ? item.snippet.channelTitle : '',
+    channelId: typeof item.snippet?.channelId === 'string' ? item.snippet.channelId : (kind === 'channel' ? id : ''),
     description: typeof item.snippet?.description === 'string' ? item.snippet.description : '',
     thumbnail: /^https:\/\/(?:i\.ytimg\.com|yt3\.ggpht\.com)\//.test(thumbnail) ? thumbnail : '',
   };
@@ -311,12 +322,46 @@ const httpServer = createServer(async (request, response) => {
     if (request.method === 'GET' && requestUrl.pathname === '/api/config') {
       return sendJson(response, 200, { searchConfigured: Boolean(youtubeApiKey) });
     }
+    const channelLatestMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/latest$/);
+    if (request.method === 'GET' && channelLatestMatch) {
+      const results = await fetchApiJson(youtubeApiUrl('search', {
+        part: 'snippet',
+        channelId: channelLatestMatch[1],
+        type: 'video',
+        order: 'date',
+        maxResults: '1',
+      }), { accept: 'application/json' }, 'YouTube channel');
+      const item = results.items?.[0];
+      const videoId = item?.id?.videoId;
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId || '')) {
+        return sendJson(response, 200, { videoId: '', title: '', thumbnail: '' });
+      }
+      return sendJson(response, 200, {
+        videoId,
+        title: item.snippet?.title || 'New video',
+        publishedAt: item.snippet?.publishedAt || '',
+        thumbnail: item.snippet?.thumbnails?.medium?.url || item.snippet?.thumbnails?.default?.url || '',
+      });
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/api/channels/search') {
+      const query = (requestUrl.searchParams.get('q') || '').trim();
+      if (!query || query.length > 160) throw createError('Enter a channel name under 160 characters.');
+      const results = await fetchApiJson(youtubeApiUrl('search', {
+        part: 'snippet',
+        q: query,
+        type: 'channel',
+        maxResults: '8',
+      }), { accept: 'application/json' }, 'YouTube channels');
+      return sendJson(response, 200, {
+        items: (results.items || []).map(youtubeSearchItem).filter((item) => item?.kind === 'channel'),
+      });
+    }
     if (request.method === 'GET' && requestUrl.pathname === '/api/search') {
       const query = (requestUrl.searchParams.get('q') || '').trim();
       if (!query || query.length > 160) throw createError('Enter a search under 160 characters.');
       const type = requestUrl.searchParams.get('type') || 'all';
-      if (!['all', 'video', 'playlist'].includes(type)) {
-        throw createError('Choose all results, videos, or playlists.');
+      if (!['all', 'video', 'playlist', 'channel'].includes(type)) {
+        throw createError('Choose all results, videos, playlists, or channels.');
       }
       const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');
       const results = await fetchApiJson(youtubeApiUrl('search', {

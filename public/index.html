@@ -37,6 +37,7 @@
               <option value="all">All</option>
               <option value="video">Videos</option>
               <option value="playlist">Playlists</option>
+              <option value="channel">Channels</option>
             </select>
             <button class="watch-button" type="submit">Go</button>
           </div>
@@ -48,6 +49,14 @@
           </div>
           <div class="recent-search-list" id="recent-search-list"></div>
         </div>
+      </section>
+
+      <section class="channel-strip" id="channel-strip" aria-label="Popular and subscribed channels">
+        <div class="channel-strip-heading">
+          <h2>Channels</h2>
+          <button class="account-link" id="manage-subscriptions-button" type="button">Subscriptions</button>
+        </div>
+        <div class="channel-list" id="channel-list"></div>
       </section>
 
       <section class="watcher" id="watcher" aria-label="Video player">
@@ -126,6 +135,7 @@
   </div>
   <aside class="library-drawer" id="library-drawer" aria-label="Local library" hidden>
     <div class="drawer-header"><h2>Your library</h2><button class="icon-button" id="close-library-button" type="button" aria-label="Close library">×</button></div>
+    <section><h3>Subscriptions</h3><div id="subscription-items" class="library-list"></div></section>
     <section><h3>Saved</h3><div id="saved-items" class="library-list"></div></section>
     <section><h3>Watch history</h3><div id="history-items" class="library-list"></div></section>
     <button class="result-action clear-data-button" id="clear-data-button" type="button">Clear local data</button>

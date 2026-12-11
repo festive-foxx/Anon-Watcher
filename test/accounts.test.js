@@ -178,6 +178,19 @@ test('accounts register, authenticate, sync library data, and logout securely', 
     const library = await libraryResponse.json();
     assert.equal(library.saved[0].key, 'video:abcdefghijk');
 
+    const subscriptionSave = await request('/api/account/library', 'PUT', {
+      kind: 'subscriptions',
+      entries: [{
+        channelId: 'UC7_YxT-KID8kRbqZo7M',
+        title: 'Markiplier',
+        thumbnail: '',
+        latestVideoId: '',
+      }],
+    }, cookie);
+    assert.equal(subscriptionSave.status, 200);
+    const subscriptionsResponse = await request('/api/account/library', 'GET', undefined, cookie);
+    assert.equal((await subscriptionsResponse.json()).subscriptions[0].title, 'Markiplier');
+
     const wrongOrigin = await fetch(`${origin}/api/account/library`, {
       method: 'PUT',
       headers: {

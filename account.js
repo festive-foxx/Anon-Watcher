@@ -126,7 +126,7 @@ function takeRateLimit(request, action, limit) {
 
 function normalizeLibrary(kind, entries) {
   if (!Array.isArray(entries)) throw createError('Library data must be a list.');
-  const limits = { saved: 250, history: 50, searches: 8 };
+  const limits = { saved: 250, history: 50, searches: 8, subscriptions: 100 };
   if (entries.length > limits[kind]) throw createError(`The ${kind} list is too large.`);
   if (kind === 'searches') {
     return entries.map((entry) => {
@@ -135,6 +135,21 @@ function normalizeLibrary(kind, entries) {
         throw createError('A recent search has invalid data.');
       }
       return { query: entry.query.trim(), type: entry.type };
+    });
+  }
+  if (kind === 'subscriptions') {
+    return entries.map((entry) => {
+      if (!entry || typeof entry.channelId !== 'string'
+        || !/^[A-Za-z0-9_-]{20,64}$/.test(entry.channelId)
+        || typeof entry.title !== 'string' || entry.title.length > 500) {
+        throw createError('A subscription has invalid data.');
+      }
+      return {
+        channelId: entry.channelId,
+        title: entry.title,
+        thumbnail: typeof entry.thumbnail === 'string' ? entry.thumbnail : '',
+        latestVideoId: typeof entry.latestVideoId === 'string' ? entry.latestVideoId : '',
+      };
     });
   }
   return entries.map((entry) => {
@@ -199,7 +214,7 @@ function createAccountService(options = {}) {
     );
     CREATE TABLE IF NOT EXISTS account_library (
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      kind TEXT NOT NULL CHECK (kind IN ('saved', 'history', 'searches')),
+      kind TEXT NOT NULL CHECK (kind IN ('saved', 'history', 'searches', 'subscriptions')),
       entries_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, kind)
@@ -230,6 +245,25 @@ function createAccountService(options = {}) {
     CREATE INDEX IF NOT EXISTS moderation_strikes_user_created
       ON moderation_strikes(user_id, created_at DESC);
   `);
+  const accountLibrarySchema = database.prepare(`
+    SELECT sql FROM sqlite_master
+    WHERE type = 'table' AND name = 'account_library'
+  `).get();
+  if (accountLibrarySchema?.sql && !accountLibrarySchema.sql.includes("'subscriptions'")) {
+    database.exec(`
+      CREATE TABLE account_library_subscriptions_migration (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('saved', 'history', 'searches', 'subscriptions')),
+        entries_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, kind)
+      );
+      INSERT INTO account_library_subscriptions_migration
+        SELECT user_id, kind, entries_json, updated_at FROM account_library;
+      DROP TABLE account_library;
+      ALTER TABLE account_library_subscriptions_migration RENAME TO account_library;
+    `);
+  }
   const userColumns = new Set(database.prepare('PRAGMA table_info(users)').all().map((column) => column.name));
   for (const [column, definition] of [
     ['terms_version', 'TEXT'],
@@ -466,7 +500,7 @@ function createAccountService(options = {}) {
         if (!user) throw createError('Sign in to sync your library.', 401);
         if (user.status !== 'active') throw createError('Account library access is unavailable while this account is restricted.', 403);
         const rows = database.prepare('SELECT kind, entries_json FROM account_library WHERE user_id = ?').all(user.id);
-        const library = { saved: [], history: [], searches: [] };
+        const library = { saved: [], history: [], searches: [], subscriptions: [] };
         for (const row of rows) library[row.kind] = JSON.parse(row.entries_json);
         sendJson(response, 200, library);
         return true;
@@ -477,7 +511,7 @@ function createAccountService(options = {}) {
         if (!user) throw createError('Sign in to sync your library.', 401);
         if (user.status !== 'active') throw createError('Account library changes are unavailable while this account is restricted.', 403);
         const body = await readJson(request);
-        if (!['saved', 'history', 'searches'].includes(body.kind)) throw createError('Choose a valid library list.');
+        if (!['saved', 'history', 'searches', 'subscriptions'].includes(body.kind)) throw createError('Choose a valid library list.');
         const entries = normalizeLibrary(body.kind, body.entries);
         database.prepare(`
           INSERT INTO account_library (user_id, kind, entries_json, updated_at) VALUES (?, ?, ?, ?)
