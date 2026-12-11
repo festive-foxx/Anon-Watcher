@@ -82,6 +82,10 @@ let youtubePlaybackState = -1;
 let signedInUser = null;
 let accountMode = 'login';
 let pendingResetToken = new URLSearchParams(window.location.hash.slice(1)).get('reset') || '';
+let currentChannelId = '';
+let currentChannelTab = 'videos';
+let channelNextPageToken = '';
+let channelPageSearchHidden = true;
 
 function setMessage(text) {
   message.textContent = text;
@@ -247,6 +251,7 @@ function renderChannelList() {
     const subscribed = document.createElement('span');
     subscribed.textContent = 'Subscribed';
     item.append(avatar, title, subscribed);
+    item.addEventListener('click', () => void openChannel(channel.channelId, channel.title, channel.thumbnail));
     channelList.append(item);
   }
 }
@@ -275,6 +280,10 @@ async function findFeaturedChannels() {
       thumbnail: markiplier.thumbnail,
     }, subscribe));
     item.append(avatar, title, subscribe);
+    item.addEventListener('click', (event) => {
+      if (event.target === subscribe) return;
+      void openChannel(markiplier.id, markiplier.title, markiplier.thumbnail);
+    });
     channelList.append(item);
   } catch (error) {
     setMessage(error.message);
@@ -331,6 +340,194 @@ async function checkSubscriptionUpdates(initialCheck = false) {
     } catch {
       // A temporary YouTube API failure should not interrupt other subscriptions.
     }
+  }
+}
+
+function formatCount(value) {
+  if (!Number.isFinite(value)) return '';
+  return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+}
+
+async function openChannel(channelId, fallbackTitle = '', fallbackThumbnail = '') {
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(channelId)) return;
+  currentChannelId = channelId;
+  currentChannelTab = 'videos';
+  channelNextPageToken = '';
+  channelPageSearchHidden = document.querySelector('.search-panel').hidden;
+  document.querySelector('.unified-search').hidden = true;
+  document.querySelector('.channel-strip').hidden = true;
+  document.querySelector('.watcher').hidden = true;
+  document.querySelector('.search-panel').hidden = true;
+  document.querySelector('.details').hidden = true;
+  const page = document.querySelector('#channel-page');
+  const title = document.querySelector('#channel-page-title');
+  const avatar = document.querySelector('#channel-page-avatar');
+  const meta = document.querySelector('#channel-page-meta');
+  const description = document.querySelector('#channel-page-description');
+  const banner = document.querySelector('#channel-banner');
+  const grid = document.querySelector('#channel-video-grid');
+  const status = document.querySelector('#channel-videos-status');
+  const subscribe = document.querySelector('#channel-page-subscribe');
+  page.hidden = false;
+  title.textContent = fallbackTitle || 'Channel';
+  avatar.src = fallbackThumbnail || '';
+  avatar.hidden = !fallbackThumbnail;
+  meta.textContent = 'Loading channel…';
+  description.textContent = '';
+  banner.style.backgroundImage = '';
+  grid.replaceChildren();
+  status.textContent = 'Loading…';
+  subscribe.textContent = isSubscribed(channelId) ? 'Subscribed' : 'Subscribe';
+  subscribe.setAttribute('aria-pressed', String(isSubscribed(channelId)));
+  subscribe.onclick = () => void toggleSubscription({
+    channelId,
+    title: title.textContent,
+    thumbnail: avatar.src || fallbackThumbnail,
+  }, subscribe);
+  document.querySelectorAll('[data-channel-tab]').forEach((tab) => {
+    tab.classList.toggle('is-selected', tab.dataset.channelTab === 'videos');
+    tab.setAttribute('aria-pressed', String(tab.dataset.channelTab === 'videos'));
+  });
+
+  const shareUrl = new URL(window.location.href);
+  shareUrl.search = '';
+  shareUrl.searchParams.set('channel', channelId);
+  window.history.replaceState({}, '', shareUrl);
+  page.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  try {
+    let details;
+    try {
+      details = await requestJson(`/api/channels/${encodeURIComponent(channelId)}`);
+    } catch (serverError) {
+      let apiKey = '';
+      try {
+        apiKey = localStorage.getItem(API_KEY) || '';
+      } catch {
+        throw serverError;
+      }
+      if (!apiKey) throw serverError;
+      const url = new URL('https://www.googleapis.com/youtube/v3/channels');
+      url.searchParams.set('part', 'snippet,statistics,brandingSettings');
+      url.searchParams.set('id', channelId);
+      url.searchParams.set('key', apiKey);
+      const response = await fetch(url);
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error?.message || `YouTube returned HTTP ${response.status}.`);
+      const channel = result?.items?.[0];
+      if (!channel) throw new Error('This YouTube channel could not be found.');
+      const thumbnails = channel.snippet?.thumbnails || {};
+      details = {
+        id: channel.id,
+        title: channel.snippet?.title || fallbackTitle,
+        description: channel.snippet?.description || '',
+        customUrl: channel.snippet?.customUrl || '',
+        thumbnail: thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || fallbackThumbnail,
+        banner: channel.brandingSettings?.image?.bannerExternalUrl || '',
+        subscriberCount: Number(channel.statistics?.subscriberCount) || null,
+        videoCount: Number(channel.statistics?.videoCount) || null,
+      };
+    }
+    title.textContent = details.title || fallbackTitle || 'Channel';
+    if (details.thumbnail) {
+      avatar.src = details.thumbnail;
+      avatar.hidden = false;
+    }
+    description.textContent = details.description || '';
+    if (details.banner) {
+      banner.style.backgroundImage = `linear-gradient(135deg, #1d5c7766, #15181633), url("${details.banner}")`;
+    }
+    const parts = [];
+    if (details.customUrl) parts.push(details.customUrl);
+    if (details.subscriberCount !== null) parts.push(`${formatCount(details.subscriberCount)} subscribers`);
+    if (details.videoCount !== null) parts.push(`${formatCount(details.videoCount)} videos`);
+    meta.textContent = parts.join(' · ') || 'YouTube channel';
+  } catch (error) {
+    meta.textContent = error.message;
+  }
+  await loadChannelVideos('', false);
+}
+
+async function loadChannelVideos(pageToken = '', append = false) {
+  if (!currentChannelId) return;
+  const status = document.querySelector('#channel-videos-status');
+  const grid = document.querySelector('#channel-video-grid');
+  const next = document.querySelector('#channel-next-button');
+  const title = document.querySelector('#channel-videos-title');
+  next.disabled = true;
+  status.textContent = 'Loading…';
+  if (!append) grid.replaceChildren();
+  title.textContent = currentChannelTab === 'playlists' ? 'Channel playlists' : 'Latest uploads';
+  try {
+    let result;
+    const endpoint = `/api/channels/${encodeURIComponent(currentChannelId)}/${currentChannelTab === 'playlists' ? 'playlists' : 'videos'}${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    try {
+      result = await requestJson(endpoint);
+    } catch (serverError) {
+      const apiKey = localStorage.getItem(API_KEY) || '';
+      if (!apiKey) throw serverError;
+      const url = new URL(`https://www.googleapis.com/youtube/v3/${currentChannelTab === 'playlists' ? 'playlists' : 'search'}`);
+      url.searchParams.set('part', 'snippet');
+      url.searchParams.set(currentChannelTab === 'playlists' ? 'channelId' : 'channelId', currentChannelId);
+      if (currentChannelTab === 'videos') {
+        url.searchParams.set('type', 'video');
+        url.searchParams.set('order', 'date');
+      }
+      url.searchParams.set('maxResults', '20');
+      url.searchParams.set('key', apiKey);
+      if (pageToken) url.searchParams.set('pageToken', pageToken);
+      const response = await fetch(url);
+      const apiResult = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(apiResult?.error?.message || `YouTube returned HTTP ${response.status}.`);
+      if (currentChannelTab === 'playlists') {
+        result = {
+          items: (apiResult.items || []).map((item) => {
+            if (!/^[A-Za-z0-9_-]{11,128}$/.test(item.id || '')) return null;
+            const thumbnails = item.snippet?.thumbnails || {};
+            return {
+              id: item.id,
+              kind: 'playlist',
+              title: item.snippet?.title || 'Untitled playlist',
+              author: item.snippet?.channelTitle || '',
+              channelId: item.snippet?.channelId || currentChannelId,
+              thumbnail: thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '',
+            };
+          }).filter(Boolean),
+          nextPageToken: apiResult.nextPageToken || '',
+        };
+      } else {
+        result = {
+          items: (apiResult.items || []).map(normalizeApiItem).filter((item) => item && item.kind === 'video'),
+          nextPageToken: apiResult.nextPageToken || '',
+        };
+      }
+    }
+    const fragment = document.createDocumentFragment();
+    for (const item of result.items) fragment.append(makeResultCard(item));
+    grid.append(fragment);
+    channelNextPageToken = result.nextPageToken || '';
+    next.hidden = !channelNextPageToken;
+    status.textContent = `${grid.children.length} item${grid.children.length === 1 ? '' : 's'}`;
+  } catch (error) {
+    status.textContent = error.message;
+    next.hidden = true;
+  } finally {
+    next.disabled = false;
+  }
+}
+
+function closeChannelPage(updateAddress = true) {
+  document.querySelector('#channel-page').hidden = true;
+  document.querySelector('.unified-search').hidden = false;
+  document.querySelector('.channel-strip').hidden = false;
+  document.querySelector('.watcher').hidden = false;
+  document.querySelector('.search-panel').hidden = channelPageSearchHidden;
+  document.querySelector('.details').hidden = false;
+  currentChannelId = '';
+  if (updateAddress) {
+    const shareUrl = new URL(window.location.href);
+    shareUrl.searchParams.delete('channel');
+    window.history.replaceState({}, '', shareUrl);
   }
 }
 
@@ -695,7 +892,7 @@ function makeResultCard(item) {
   const openItem = item.kind === 'playlist'
     ? () => browsePlaylist(item.id, item.title)
     : item.kind === 'channel'
-      ? () => startSearch(item.title, 'channel')
+      ? () => openChannel(item.id, item.title, item.thumbnail)
       : () => playVideo(item.id, item.title);
   const thumbnail = document.createElement('button');
   thumbnail.className = 'result-thumb';
@@ -1255,6 +1452,23 @@ nextPageButton.addEventListener('click', () => {
   if (!nextPageToken || nextPageButton.disabled) return;
   loadResultPage(nextPageToken, true);
 });
+document.querySelector('#channel-close-button').addEventListener('click', () => closeChannelPage());
+document.querySelector('#channel-next-button').addEventListener('click', () => {
+  if (channelNextPageToken) void loadChannelVideos(channelNextPageToken, true);
+});
+document.querySelectorAll('[data-channel-tab]').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    if (!currentChannelId) return;
+    currentChannelTab = tab.dataset.channelTab;
+    channelNextPageToken = '';
+    document.querySelectorAll('[data-channel-tab]').forEach((item) => {
+      const selected = item === tab;
+      item.classList.toggle('is-selected', selected);
+      item.setAttribute('aria-pressed', String(selected));
+    });
+    void loadChannelVideos('', false);
+  });
+});
 playPlaylistButton.addEventListener('click', () => {
   if (resultPlaylistId) playPlaylist(resultPlaylistId, resultsTitle.textContent);
 });
@@ -1527,7 +1741,10 @@ const initialVideo = parameters.get('v') || parameters.get('yt');
 const initialMedia = parameters.get('url') || parameters.get('video');
 const initialPlaylist = parameters.get('list');
 const initialQuery = parameters.get('q');
-if (initialVideo) {
+const initialChannel = parameters.get('channel');
+if (initialChannel && /^[A-Za-z0-9_-]{20,64}$/.test(initialChannel)) {
+  void openChannel(initialChannel);
+} else if (initialVideo) {
   try {
     const videoId = parseYouTubeVideoId(initialVideo);
     if (videoId) playVideo(videoId, '', false);

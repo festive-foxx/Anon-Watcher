@@ -322,6 +322,75 @@ const httpServer = createServer(async (request, response) => {
     if (request.method === 'GET' && requestUrl.pathname === '/api/config') {
       return sendJson(response, 200, { searchConfigured: Boolean(youtubeApiKey) });
     }
+    const channelDetailsMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})$/);
+    if (request.method === 'GET' && channelDetailsMatch) {
+      const results = await fetchApiJson(youtubeApiUrl('channels', {
+        part: 'snippet,contentDetails,statistics,brandingSettings',
+        id: channelDetailsMatch[1],
+        maxResults: '1',
+      }), { accept: 'application/json' }, 'YouTube channel');
+      const channel = results.items?.[0];
+      if (!channel) throw createError('This YouTube channel could not be found.', 404);
+      const thumbnails = channel.snippet?.thumbnails || {};
+      const branding = channel.brandingSettings?.image || {};
+      return sendJson(response, 200, {
+        id: channel.id,
+        title: channel.snippet?.title || 'Untitled channel',
+        description: channel.snippet?.description || '',
+        customUrl: channel.snippet?.customUrl || '',
+        publishedAt: channel.snippet?.publishedAt || '',
+        thumbnail: thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '',
+        banner: branding.bannerExternalUrl || '',
+        subscriberCount: Number.isSafeInteger(channel.statistics?.subscriberCount)
+          ? Number(channel.statistics.subscriberCount) : null,
+        videoCount: Number.isSafeInteger(channel.statistics?.videoCount)
+          ? Number(channel.statistics.videoCount) : null,
+        uploadsPlaylistId: channel.contentDetails?.relatedPlaylists?.uploads || '',
+      });
+    }
+    const channelVideosMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/videos$/);
+    if (request.method === 'GET' && channelVideosMatch) {
+      const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');
+      const results = await fetchApiJson(youtubeApiUrl('search', {
+        part: 'snippet',
+        channelId: channelVideosMatch[1],
+        type: 'video',
+        order: 'date',
+        maxResults: '20',
+        pageToken,
+      }), { accept: 'application/json' }, 'YouTube channel');
+      return sendJson(response, 200, {
+        items: (results.items || []).map(youtubeSearchItem).filter((item) => item?.kind === 'video'),
+        nextPageToken: validatePageToken(results.nextPageToken || ''),
+      });
+    }
+    const channelPlaylistsMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/playlists$/);
+    if (request.method === 'GET' && channelPlaylistsMatch) {
+      const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');
+      const results = await fetchApiJson(youtubeApiUrl('playlists', {
+        part: 'snippet,contentDetails',
+        channelId: channelPlaylistsMatch[1],
+        maxResults: '20',
+        pageToken,
+      }), { accept: 'application/json' }, 'YouTube channel');
+      return sendJson(response, 200, {
+        items: (results.items || []).map((item) => {
+          if (!/^[A-Za-z0-9_-]{11,128}$/.test(item.id || '')) return null;
+          const thumbnails = item.snippet?.thumbnails || {};
+          return {
+            id: item.id,
+            kind: 'playlist',
+            title: typeof item.snippet?.title === 'string' ? item.snippet.title : 'Untitled playlist',
+            author: typeof item.snippet?.channelTitle === 'string' ? item.snippet.channelTitle : '',
+            channelId: typeof item.snippet?.channelId === 'string' ? item.snippet.channelId : channelPlaylistsMatch[1],
+            description: typeof item.snippet?.description === 'string' ? item.snippet.description : '',
+            thumbnail: /^https:\/\/(?:i\.ytimg\.com|yt3\.ggpht\.com)\//.test(thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '')
+              ? thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '' : '',
+          };
+        }).filter(Boolean),
+        nextPageToken: validatePageToken(results.nextPageToken || ''),
+      });
+    }
     const channelLatestMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/latest$/);
     if (request.method === 'GET' && channelLatestMatch) {
       const results = await fetchApiJson(youtubeApiUrl('search', {
