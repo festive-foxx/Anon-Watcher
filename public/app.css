@@ -348,6 +348,24 @@ h1 {
   font: 10px 'DM Mono', 'Courier New', monospace;
 }
 
+.channel-sort-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font: 10px 'DM Mono', 'Courier New', monospace;
+}
+
+.channel-sort-wrap select {
+  height: 34px;
+  padding: 0 28px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 11px 'DM Mono', 'Courier New', monospace;
+}
+
 .recent-searches {
   margin-top: 12px;
 }
@@ -609,6 +627,21 @@ button {
   font: 10px/1.5 'DM Mono', 'Courier New', monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+button.result-author {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  text-align: left;
+}
+
+button.result-author:hover {
+  color: var(--blue);
 }
 
 .result-description {

@@ -75,12 +75,22 @@
         <p class="channel-description" id="channel-page-description"></p>
         <nav class="channel-tabs" aria-label="Channel sections">
           <button class="channel-tab is-selected" type="button" data-channel-tab="videos" aria-pressed="true">Videos</button>
+          <button class="channel-tab" type="button" data-channel-tab="shorts" aria-pressed="false">Shorts</button>
           <button class="channel-tab" type="button" data-channel-tab="playlists" aria-pressed="false">Playlists</button>
         </nav>
         <div class="channel-videos">
           <div class="channel-section-heading">
             <h3 id="channel-videos-title">Latest uploads</h3>
-            <span id="channel-videos-status" aria-live="polite"></span>
+            <div class="channel-sort-wrap">
+              <label for="channel-sort">Sort</label>
+              <select id="channel-sort" aria-label="Sort channel content">
+                <option value="date">Newest</option>
+                <option value="viewCount">Most viewed</option>
+                <option value="rating">Highest rated</option>
+                <option value="title">A–Z</option>
+              </select>
+              <span id="channel-videos-status" aria-live="polite"></span>
+            </div>
           </div>
           <div class="video-grid" id="channel-video-grid"></div>
           <button class="next-page-button" id="channel-next-button" type="button" hidden>More videos</button>

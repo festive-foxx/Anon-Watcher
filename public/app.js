@@ -388,6 +388,14 @@ async function openChannel(channelId, fallbackTitle = '', fallbackThumbnail = ''
     tab.classList.toggle('is-selected', tab.dataset.channelTab === 'videos');
     tab.setAttribute('aria-pressed', String(tab.dataset.channelTab === 'videos'));
   });
+  const sort = document.querySelector('#channel-sort');
+  sort.replaceChildren(
+    new Option('Newest', 'date'),
+    new Option('Most viewed', 'viewCount'),
+    new Option('Highest rated', 'rating'),
+    new Option('A–Z', 'title'),
+  );
+  sort.value = 'date';
 
   const shareUrl = new URL(window.location.href);
   shareUrl.search = '';
@@ -454,24 +462,29 @@ async function loadChannelVideos(pageToken = '', append = false) {
   const grid = document.querySelector('#channel-video-grid');
   const next = document.querySelector('#channel-next-button');
   const title = document.querySelector('#channel-videos-title');
+  const sort = document.querySelector('#channel-sort');
   next.disabled = true;
   status.textContent = 'Loading…';
   if (!append) grid.replaceChildren();
   title.textContent = currentChannelTab === 'playlists' ? 'Channel playlists' : 'Latest uploads';
+  if (currentChannelTab === 'shorts') title.textContent = 'Shorts';
   try {
     let result;
-    const endpoint = `/api/channels/${encodeURIComponent(currentChannelId)}/${currentChannelTab === 'playlists' ? 'playlists' : 'videos'}${pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+    const parameters = new URLSearchParams();
+    if (pageToken) parameters.set('pageToken', pageToken);
+    if (currentChannelTab !== 'playlists') parameters.set('order', sort.value);
+    const endpoint = `/api/channels/${encodeURIComponent(currentChannelId)}/${currentChannelTab === 'playlists' ? 'playlists' : currentChannelTab === 'shorts' ? 'shorts' : 'videos'}${parameters.size ? `?${parameters}` : ''}`;
     try {
       result = await requestJson(endpoint);
     } catch (serverError) {
       const apiKey = localStorage.getItem(API_KEY) || '';
       if (!apiKey) throw serverError;
       const url = new URL(`https://www.googleapis.com/youtube/v3/${currentChannelTab === 'playlists' ? 'playlists' : 'search'}`);
-      url.searchParams.set('part', 'snippet');
+      url.searchParams.set('part', currentChannelTab === 'playlists' ? 'snippet,contentDetails' : 'snippet');
       url.searchParams.set(currentChannelTab === 'playlists' ? 'channelId' : 'channelId', currentChannelId);
-      if (currentChannelTab === 'videos') {
+      if (currentChannelTab === 'videos' || currentChannelTab === 'shorts') {
         url.searchParams.set('type', 'video');
-        url.searchParams.set('order', 'date');
+        url.searchParams.set('order', sort.value);
       }
       url.searchParams.set('maxResults', '20');
       url.searchParams.set('key', apiKey);
@@ -491,16 +504,47 @@ async function loadChannelVideos(pageToken = '', append = false) {
               author: item.snippet?.channelTitle || '',
               channelId: item.snippet?.channelId || currentChannelId,
               thumbnail: thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '',
+              publishedAt: item.snippet?.publishedAt || '',
+              itemCount: Number.isSafeInteger(item.contentDetails?.itemCount)
+                ? Number(item.contentDetails.itemCount) : 0,
             };
           }).filter(Boolean),
           nextPageToken: apiResult.nextPageToken || '',
         };
       } else {
-        result = {
-          items: (apiResult.items || []).map(normalizeApiItem).filter((item) => item && item.kind === 'video'),
-          nextPageToken: apiResult.nextPageToken || '',
-        };
+        const videos = (apiResult.items || []).map(normalizeApiItem).filter((item) => item && item.kind === 'video');
+        if (currentChannelTab === 'shorts' && videos.length) {
+          const detailsUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
+          detailsUrl.searchParams.set('part', 'contentDetails');
+          detailsUrl.searchParams.set('id', videos.map((item) => item.id).join(','));
+          detailsUrl.searchParams.set('key', apiKey);
+          const detailsResponse = await fetch(detailsUrl);
+          const detailsResult = await detailsResponse.json().catch(() => null);
+          if (!detailsResponse.ok) throw new Error(detailsResult?.error?.message || `YouTube returned HTTP ${detailsResponse.status}.`);
+          const shortIds = new Set((detailsResult.items || []).filter((item) => {
+            const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(item.contentDetails?.duration || '');
+            if (!match) return false;
+            const seconds = Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
+            return seconds > 0 && seconds <= 60;
+          }).map((item) => item.id));
+          result = {
+            items: videos.filter((item) => shortIds.has(item.id)),
+            nextPageToken: apiResult.nextPageToken || '',
+          };
+        } else {
+          result = {
+            items: videos,
+            nextPageToken: apiResult.nextPageToken || '',
+          };
+        }
       }
+    }
+    if (currentChannelTab === 'playlists') {
+      result.items.sort((a, b) => {
+        if (sort.value === 'title') return (a.title || '').localeCompare(b.title || '');
+        if (sort.value === 'itemCount') return (b.itemCount || 0) - (a.itemCount || 0);
+        return String(b.publishedAt || '').localeCompare(String(a.publishedAt || ''));
+      });
     }
     const fragment = document.createDocumentFragment();
     for (const item of result.items) fragment.append(makeResultCard(item));
@@ -918,9 +962,20 @@ function makeResultCard(item) {
   title.type = 'button';
   title.textContent = item.title;
   title.addEventListener('click', openItem);
-  const author = document.createElement('p');
+  const author = item.channelId
+    ? document.createElement('button')
+    : document.createElement('p');
   author.className = 'result-author';
   author.textContent = item.author;
+  if (item.channelId) {
+    author.type = 'button';
+    author.setAttribute('aria-label', `Open ${item.author || 'channel'} channel`);
+    author.addEventListener('click', () => void openChannel(
+      item.channelId,
+      item.author,
+      '',
+    ));
+  }
   card.append(thumbnail, title, author);
   const channelId = item.kind === 'channel' ? item.id : item.channelId;
   if (channelId) {
@@ -1166,6 +1221,12 @@ function renderLibrary() {
       row.className = 'library-row';
       const title = document.createElement('strong');
       title.textContent = subscription.title;
+      title.className = 'library-entry';
+      title.style.cursor = 'pointer';
+      title.addEventListener('click', () => {
+        closeLibrary();
+        void openChannel(subscription.channelId, subscription.title, subscription.thumbnail);
+      });
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'library-remove';
@@ -1456,11 +1517,27 @@ document.querySelector('#channel-close-button').addEventListener('click', () => 
 document.querySelector('#channel-next-button').addEventListener('click', () => {
   if (channelNextPageToken) void loadChannelVideos(channelNextPageToken, true);
 });
+document.querySelector('#channel-sort').addEventListener('change', () => {
+  if (currentChannelId) void loadChannelVideos('', false);
+});
 document.querySelectorAll('[data-channel-tab]').forEach((tab) => {
   tab.addEventListener('click', () => {
     if (!currentChannelId) return;
     currentChannelTab = tab.dataset.channelTab;
     channelNextPageToken = '';
+    const sort = document.querySelector('#channel-sort');
+    sort.replaceChildren();
+    if (currentChannelTab === 'playlists') {
+      sort.append(new Option('Newest', 'date'), new Option('A–Z', 'title'), new Option('Largest', 'itemCount'));
+    } else {
+      sort.append(
+        new Option('Newest', 'date'),
+        new Option('Most viewed', 'viewCount'),
+        new Option('Highest rated', 'rating'),
+        new Option('A–Z', 'title'),
+      );
+    }
+    sort.value = 'date';
     document.querySelectorAll('[data-channel-tab]').forEach((item) => {
       const selected = item === tab;
       item.classList.toggle('is-selected', selected);

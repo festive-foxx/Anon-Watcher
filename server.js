@@ -282,6 +282,16 @@ function validatePageToken(value) {
   return value;
 }
 
+function validateSearchOrder(value) {
+  return ['date', 'viewCount', 'rating', 'title'].includes(value) ? value : 'date';
+}
+
+function durationInSeconds(duration) {
+  const match = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(duration || '');
+  if (!match) return null;
+  return Number(match[1] || 0) * 3600 + Number(match[2] || 0) * 60 + Number(match[3] || 0);
+}
+
 function youtubeSearchItem(item) {
   const kind = item.id?.kind === 'youtube#playlist'
     ? 'playlist'
@@ -351,17 +361,54 @@ const httpServer = createServer(async (request, response) => {
     const channelVideosMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/videos$/);
     if (request.method === 'GET' && channelVideosMatch) {
       const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');
+      const order = validateSearchOrder(requestUrl.searchParams.get('order') || 'date');
       const results = await fetchApiJson(youtubeApiUrl('search', {
         part: 'snippet',
         channelId: channelVideosMatch[1],
         type: 'video',
-        order: 'date',
+        order,
         maxResults: '20',
         pageToken,
       }), { accept: 'application/json' }, 'YouTube channel');
       return sendJson(response, 200, {
         items: (results.items || []).map(youtubeSearchItem).filter((item) => item?.kind === 'video'),
         nextPageToken: validatePageToken(results.nextPageToken || ''),
+      });
+    }
+    const channelShortsMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/shorts$/);
+    if (request.method === 'GET' && channelShortsMatch) {
+      const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');
+      const order = validateSearchOrder(requestUrl.searchParams.get('order') || 'date');
+      const searchResults = await fetchApiJson(youtubeApiUrl('search', {
+        part: 'snippet',
+        channelId: channelShortsMatch[1],
+        type: 'video',
+        order,
+        maxResults: '50',
+        pageToken,
+      }), { accept: 'application/json' }, 'YouTube channel');
+      const videoIds = (searchResults.items || [])
+        .map((item) => item.id?.videoId)
+        .filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id || ''));
+      if (!videoIds.length) {
+        return sendJson(response, 200, { items: [], nextPageToken: '' });
+      }
+      const videoResults = await fetchApiJson(youtubeApiUrl('videos', {
+        part: 'contentDetails',
+        id: videoIds.join(','),
+        maxResults: '50',
+      }), { accept: 'application/json' }, 'YouTube Shorts');
+      const shortIds = new Set((videoResults.items || [])
+        .filter((item) => {
+          const seconds = durationInSeconds(item.contentDetails?.duration);
+          return seconds !== null && seconds > 0 && seconds <= 60;
+        })
+        .map((item) => item.id));
+      return sendJson(response, 200, {
+        items: (searchResults.items || [])
+          .map(youtubeSearchItem)
+          .filter((item) => item?.kind === 'video' && shortIds.has(item.id)),
+        nextPageToken: validatePageToken(searchResults.nextPageToken || ''),
       });
     }
     const channelPlaylistsMatch = requestUrl.pathname.match(/^\/api\/channels\/([A-Za-z0-9_-]{20,64})\/playlists$/);
@@ -384,6 +431,9 @@ const httpServer = createServer(async (request, response) => {
             author: typeof item.snippet?.channelTitle === 'string' ? item.snippet.channelTitle : '',
             channelId: typeof item.snippet?.channelId === 'string' ? item.snippet.channelId : channelPlaylistsMatch[1],
             description: typeof item.snippet?.description === 'string' ? item.snippet.description : '',
+            publishedAt: typeof item.snippet?.publishedAt === 'string' ? item.snippet.publishedAt : '',
+            itemCount: Number.isSafeInteger(item.contentDetails?.itemCount)
+              ? Number(item.contentDetails.itemCount) : 0,
             thumbnail: /^https:\/\/(?:i\.ytimg\.com|yt3\.ggpht\.com)\//.test(thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '')
               ? thumbnails.high?.url || thumbnails.medium?.url || thumbnails.default?.url || '' : '',
           };
