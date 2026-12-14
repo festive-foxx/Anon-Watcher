@@ -622,6 +622,12 @@ function parseMediaUrl(value) {
   return url;
 }
 
+function formatYouTubeApiError(message) {
+  return /quota|Search Queries per day|daily limit/i.test(message)
+    ? 'YouTube Data API daily quota exceeded. Try again after the quota resets or configure a different API key.'
+    : message;
+}
+
 async function requestJson(path) {
   const response = await fetch(path, { headers: { accept: 'application/json' } });
   let result;
@@ -634,7 +640,7 @@ async function requestJson(path) {
     throw new Error('The Anon Watcher server returned an invalid response.');
   }
   if (!response.ok) {
-    const error = new Error(result.error || `The server returned HTTP ${response.status}.`);
+    const error = new Error(formatYouTubeApiError(result.error || `The server returned HTTP ${response.status}.`));
     error.status = response.status;
     throw error;
   }
@@ -901,7 +907,7 @@ async function requestWithLocalApiFallback(endpoint, fallbackResource, parameter
     }
     const result = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error(result?.error?.message || `YouTube Data API returned HTTP ${response.status}.`);
+      throw new Error(formatYouTubeApiError(result?.error?.message || `YouTube Data API returned HTTP ${response.status}.`));
     }
     if (!Array.isArray(result?.items)) throw new Error('YouTube returned an invalid search response.');
     const items = fallbackResource === 'playlistItems'

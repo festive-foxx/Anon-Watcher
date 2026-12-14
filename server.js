@@ -255,6 +255,16 @@ async function fetchApiJson(url, headers, serviceName) {
   }
   if (!upstream.ok) {
     const message = result.error?.message;
+    const reasons = result.error?.errors?.map((error) => error.reason).filter(Boolean) || [];
+    const quotaExceeded = reasons.includes('quotaExceeded')
+      || reasons.includes('dailyLimitExceeded')
+      || (typeof message === 'string' && /quota|limit.*day/i.test(message));
+    if (quotaExceeded) {
+      throw createError(
+        'YouTube Data API daily quota exceeded. Try again after the quota resets or configure a different API key.',
+        429,
+      );
+    }
     throw createError(
       typeof message === 'string' ? message : `The ${serviceName} service returned HTTP ${upstream.status}.`,
       502,
@@ -273,6 +283,48 @@ function youtubeApiUrl(resource, parameters) {
   }
   url.searchParams.set('key', youtubeApiKey);
   return url;
+}
+
+async function invidiousSearchFallback(query, type, pageToken) {
+  const searchUrl = new URL('/api/v1/search', invidiousOrigin);
+  searchUrl.searchParams.set('q', query);
+  searchUrl.searchParams.set('type', type === 'channel' ? 'channel' : type === 'playlist' ? 'playlist' : 'video');
+  const page = /^\d+$/.test(pageToken) ? pageToken : '1';
+  searchUrl.searchParams.set('page', page);
+
+  const results = await fetchApiJson(searchUrl, { accept: 'application/json' }, 'Invidious search');
+  if (!Array.isArray(results)) throw createError('Invidious returned an invalid search response.', 502);
+
+  const items = results.map((item) => {
+    if (type === 'channel' || item.type === 'channel') {
+      const id = item.authorId;
+      if (!/^UC[A-Za-z0-9_-]{20,64}$/.test(id || '') && !/^[A-Za-z0-9_-]{20,64}$/.test(id || '')) return null;
+      const thumbnail = Array.isArray(item.authorThumbnails)
+        ? item.authorThumbnails.find((entry) => entry.width >= 100)?.url || item.authorThumbnails[0]?.url
+        : '';
+      return { id, kind: 'channel', title: item.author || 'Untitled', author: '', channelId: id, thumbnail: /^https:\/\/[^ ]+$/.test(thumbnail || '') ? thumbnail : '' };
+    }
+    if (type === 'playlist' || item.type === 'playlist') {
+      const id = item.playlistId;
+      if (!/^[A-Za-z0-9_-]{11,128}$/.test(id || '')) return null;
+      const thumbnail = item.playlistThumbnail || '';
+      return { id, kind: 'playlist', title: item.title || 'Untitled', author: item.author || '', channelId: item.authorId || '', thumbnail: /^https:\/\/[^ ]+$/.test(thumbnail) ? thumbnail : '' };
+    }
+    const id = item.videoId;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id || '')) return null;
+    const thumbnail = Array.isArray(item.videoThumbnails)
+      ? item.videoThumbnails.find((entry) => entry.quality === 'high')?.url
+        || item.videoThumbnails.find((entry) => entry.quality === 'medium')?.url
+        || item.videoThumbnails[0]?.url
+      : '';
+    return { id, kind: 'video', title: item.title || 'Untitled', author: item.author || '', channelId: item.authorId || '', thumbnail: /^https:\/\/[^ ]+$/.test(thumbnail || '') ? thumbnail : '' };
+  }).filter(Boolean);
+
+  const currentPage = Number.parseInt(page, 10) || 1;
+  return {
+    items,
+    nextPageToken: items.length >= 20 ? String(currentPage + 1) : '',
+  };
 }
 
 function validatePageToken(value) {
@@ -483,13 +535,19 @@ const httpServer = createServer(async (request, response) => {
         throw createError('Choose all results, videos, playlists, or channels.');
       }
       const pageToken = validatePageToken(requestUrl.searchParams.get('pageToken') || '');
-      const results = await fetchApiJson(youtubeApiUrl('search', {
-        part: 'snippet',
-        q: query,
-        type: type === 'all' ? 'video,playlist' : type,
-        maxResults: '20',
-        pageToken,
-      }), { accept: 'application/json' }, 'YouTube Data API');
+      let results;
+      try {
+        results = await fetchApiJson(youtubeApiUrl('search', {
+          part: 'snippet',
+          q: query,
+          type: type === 'all' ? 'video,playlist' : type,
+          maxResults: '20',
+          pageToken,
+        }), { accept: 'application/json' }, 'YouTube Data API');
+      } catch (error) {
+        if (!([429, 503].includes(error.status))) throw error;
+        return sendJson(response, 200, await invidiousSearchFallback(query, type, pageToken));
+      }
       if (!Array.isArray(results.items)) {
         throw createError('YouTube returned an invalid search response.', 502);
       }
