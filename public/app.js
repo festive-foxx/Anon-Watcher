@@ -15,10 +15,10 @@ let youtubePlayer = document.querySelector('#youtube-player');
 const emptyPlayer = document.querySelector('#empty-player');
 const playerBar = document.querySelector('#player-bar');
 const commentsPanel = document.querySelector('#comments-panel');
+const commentsToggle = document.querySelector('#comments-toggle');
+const commentsContent = document.querySelector('#comments-content');
 const commentsStatus = document.querySelector('#comments-status');
 const commentsList = document.querySelector('#comments-list');
-const commentForm = document.querySelector('#comment-form');
-const commentInput = document.querySelector('#comment-input');
 const videoLabel = document.querySelector('#video-label');
 const sourceLabel = document.querySelector('#source-label');
 const shareButton = document.querySelector('#share-button');
@@ -91,26 +91,11 @@ function setMessage(text) {
   message.textContent = text;
 }
 
-function updateCommentFormVisibility() {
-  const canPost = currentCommentSource === 'anon' && signedInUser?.status === 'active';
-  commentForm.hidden = !canPost;
-  if (commentsPanel && !commentsPanel.hidden && currentCommentSource === 'anon') {
-    if (!canPost && !commentsStatus.textContent) {
-      commentsStatus.textContent = signedInUser
-        ? 'Commenting is unavailable while this account is restricted.'
-        : 'Sign in to post Anon Watcher comments.';
-    } else if (canPost && /^(Sign in to post|Commenting is unavailable)/.test(commentsStatus.textContent)) {
-      commentsStatus.textContent = '';
-    }
-  }
-}
-
 function hideComments() {
   commentsRequestId += 1;
   commentsPanel.hidden = true;
   commentsStatus.textContent = '';
   commentsList.replaceChildren();
-  commentForm.hidden = true;
 }
 
 function renderComments(comments, source) {
@@ -165,12 +150,10 @@ async function loadVideoComments() {
   const requestId = ++commentsRequestId;
   commentsStatus.textContent = 'Loading comments…';
   commentsList.replaceChildren();
-  updateCommentFormVisibility();
   try {
     const result = await requestJson(`/api/videos/${encodeURIComponent(videoId)}/comments/${source}`);
     if (requestId !== commentsRequestId || videoId !== currentVideoId || source !== currentCommentSource) return;
     commentsStatus.textContent = '';
-    updateCommentFormVisibility();
     renderComments(result.comments || [], source);
   } catch (error) {
     if (requestId !== commentsRequestId) return;
@@ -182,6 +165,9 @@ async function loadVideoComments() {
 
 function showVideoComments() {
   commentsPanel.hidden = false;
+  commentsToggle.setAttribute('aria-expanded', 'true');
+  commentsToggle.setAttribute('aria-label', 'Collapse comments');
+  commentsContent.hidden = false;
   void loadVideoComments();
 }
 
@@ -738,7 +724,6 @@ async function syncAccountList(kind, entries) {
 
 function setAccountUser(user) {
   signedInUser = user;
-  updateCommentFormVisibility();
   accountGuestView.hidden = Boolean(user);
   accountSignedInView.hidden = !user;
   accountEmail.textContent = user?.email || '';
@@ -1609,36 +1594,11 @@ libraryButton.addEventListener('click', openLibrary);
 document.querySelector('#manage-subscriptions-button').addEventListener('click', openLibrary);
 document.querySelector('#close-library-button').addEventListener('click', closeLibrary);
 drawerBackdrop.addEventListener('click', closeLibrary);
-document.querySelectorAll('.comment-source-button').forEach((button) => {
-  button.addEventListener('click', () => {
-    currentCommentSource = button.dataset.commentSource;
-    for (const sourceButton of document.querySelectorAll('.comment-source-button')) {
-      const selected = sourceButton === button;
-      sourceButton.classList.toggle('is-selected', selected);
-      sourceButton.setAttribute('aria-pressed', String(selected));
-    }
-    updateCommentFormVisibility();
-    void loadVideoComments();
-  });
-});
-commentForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (!currentVideoId || !signedInUser || signedInUser.status !== 'active') return;
-  const submitButton = commentForm.querySelector('button[type="submit"]');
-  const videoId = currentVideoId;
-  submitButton.disabled = true;
-  commentsStatus.textContent = 'Posting comment…';
-  try {
-    await accountRequest(`/api/videos/${encodeURIComponent(videoId)}/comments/anon`, 'POST', {
-      body: commentInput.value,
-    });
-    commentInput.value = '';
-    if (videoId === currentVideoId && currentCommentSource === 'anon') await loadVideoComments();
-  } catch (error) {
-    commentsStatus.textContent = error.message;
-  } finally {
-    submitButton.disabled = false;
-  }
+commentsToggle.addEventListener('click', () => {
+  const expanded = commentsToggle.getAttribute('aria-expanded') === 'true';
+  commentsToggle.setAttribute('aria-expanded', String(!expanded));
+  commentsToggle.setAttribute('aria-label', expanded ? 'Expand comments' : 'Collapse comments');
+  commentsContent.hidden = expanded;
 });
 document.querySelector('#clear-data-button').addEventListener('click', () => {
   try {

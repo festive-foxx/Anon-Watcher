@@ -124,19 +124,14 @@
         <section class="comments-panel" id="comments-panel" aria-label="Video comments" hidden>
           <div class="comments-heading">
             <div><p class="kicker">DISCUSSION</p><h2>Comments</h2></div>
-            <div class="comment-sources" role="group" aria-label="Comment source">
-              <button class="comment-source-button is-selected" type="button" data-comment-source="youtube" aria-pressed="true">YouTube</button>
-              <button class="comment-source-button" type="button" data-comment-source="anon" aria-pressed="false">Anon Watcher</button>
-            </div>
+            <button class="comments-toggle" id="comments-toggle" type="button" aria-expanded="true" aria-controls="comments-content" aria-label="Collapse comments">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
           </div>
-          <p class="comments-status" id="comments-status" role="status" aria-live="polite"></p>
-          <div class="comments-list" id="comments-list"></div>
-          <form class="comment-form" id="comment-form" hidden>
-            <label for="comment-input">Add an Anon Watcher comment</label>
-            <p class="comments-status">Automated checks may block policy violations, links, contact information, and repetitive spam. These checks can miss context or make mistakes.</p>
-            <textarea id="comment-input" maxlength="1000" rows="3" required placeholder="Write a comment"></textarea>
-            <div class="comment-form-actions"><span>Up to 1000 characters</span><button class="watch-button" type="submit">Post comment</button></div>
-          </form>
+          <div id="comments-content">
+            <p class="comments-status" id="comments-status" role="status" aria-live="polite"></p>
+            <div class="comments-list" id="comments-list"></div>
+          </div>
         </section>
         <p class="message" id="message" role="status" aria-live="polite"></p>
       </section>

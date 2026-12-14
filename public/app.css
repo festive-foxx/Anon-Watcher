@@ -861,30 +861,28 @@ button.result-author:hover {
   font-size: 16px;
 }
 
-.comment-sources {
-  display: inline-flex;
-  flex: 0 0 auto;
+.comments-toggle {
+  width: 34px;
+  height: 34px;
+  padding: 7px;
   border: 1px solid var(--line);
-}
-
-.comment-source-button {
-  min-height: 34px;
-  padding: 0 12px;
-  border: 0;
   background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 11px;
+  color: var(--ink);
   cursor: pointer;
 }
 
-.comment-source-button + .comment-source-button {
-  border-left: 1px solid var(--line);
+.comments-toggle svg {
+  width: 100%;
+  height: 100%;
+  transition: transform 150ms ease;
 }
 
-.comment-source-button.is-selected {
-  background: var(--ink);
-  color: var(--surface);
+.comments-toggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+#comments-content[hidden] {
+  display: none;
 }
 
 .comments-status {
