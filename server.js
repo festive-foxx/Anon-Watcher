@@ -10,6 +10,10 @@ const host = process.env.HOST || '127.0.0.1';
 const resolverName = process.env.ADULT_FILTER_NAME || 'Cloudflare Family';
 const resolverUrl = new URL(process.env.ADULT_FILTER_DOH_URL || 'https://family.cloudflare-dns.com/dns-query');
 const invidiousOrigin = new URL(process.env.INVIDIOUS_INSTANCE_URL || 'https://yt.chocolatemoo53.com');
+const invidiousFallbackUrls = (process.env.INVIDIOUS_FALLBACK_INSTANCE_URLS || '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
 const invidiousRegion = (process.env.INVIDIOUS_REGION || 'US').toUpperCase();
 const youtubeApiKey = process.env.YOUTUBE_API_KEY || '';
 const publicDir = resolve(__dirname, 'public');
@@ -286,14 +290,44 @@ function youtubeApiUrl(resource, parameters) {
 }
 
 async function invidiousSearchFallback(query, type, pageToken) {
-  const searchUrl = new URL('/api/v1/search', invidiousOrigin);
-  searchUrl.searchParams.set('q', query);
-  searchUrl.searchParams.set('type', type === 'channel' ? 'channel' : type === 'playlist' ? 'playlist' : 'video');
   const page = /^\d+$/.test(pageToken) ? pageToken : '1';
-  searchUrl.searchParams.set('page', page);
+  const origins = [invidiousOrigin, ...invidiousFallbackUrls.map((value) => {
+    try {
+      return new URL(value);
+    } catch {
+      return null;
+    }
+  })].filter(Boolean);
+  let results;
 
-  const results = await fetchApiJson(searchUrl, { accept: 'application/json' }, 'Invidious search');
-  if (!Array.isArray(results)) throw createError('Invidious returned an invalid search response.', 502);
+  for (const origin of origins) {
+    if (origin.protocol !== 'https:' || origin.username || origin.password
+      || origin.pathname !== '/' || origin.search || origin.hash) continue;
+    const searchUrl = new URL('/api/v1/search', origin);
+    searchUrl.searchParams.set('q', query);
+    searchUrl.searchParams.set('type', type === 'channel' ? 'channel' : type === 'playlist' ? 'playlist' : 'video');
+    searchUrl.searchParams.set('page', page);
+    try {
+      const upstream = await fetch(searchUrl, {
+        headers: { accept: 'application/json' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+      const body = await upstream.text();
+      if (!upstream.ok || body.length > 6 * 1024 * 1024) continue;
+      const parsed = JSON.parse(body);
+      if (Array.isArray(parsed)) {
+        results = parsed;
+        break;
+      }
+    } catch {
+      // Try the next configured Invidious instance.
+    }
+  }
+
+  if (!Array.isArray(results)) {
+    throw createError('The Invidious search service is temporarily unavailable. Try again shortly.', 502);
+  }
 
   const items = results.map((item) => {
     if (type === 'channel' || item.type === 'channel') {
