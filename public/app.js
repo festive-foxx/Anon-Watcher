@@ -1004,7 +1004,12 @@ function makeResultCard(item) {
 function renderResults(items, append) {
   if (!append) searchResults.replaceChildren();
   const fragment = document.createDocumentFragment();
-  for (const item of items) fragment.append(makeResultCard(item));
+  const startIndex = append ? searchResults.children.length : 0;
+  items.forEach((item, offset) => {
+    const card = makeResultCard(item);
+    card.style.setProperty('--card-index', String(startIndex + offset));
+    fragment.append(card);
+  });
   searchResults.append(fragment);
 }
 
@@ -1366,13 +1371,28 @@ function openLibrary() {
   renderLibrary();
   libraryDrawer.hidden = false;
   drawerBackdrop.hidden = false;
+  libraryDrawer.classList.remove('is-closing');
+  drawerBackdrop.classList.remove('is-closing');
+  libraryDrawer.classList.add('is-open');
+  drawerBackdrop.classList.add('is-open');
   libraryButton.setAttribute('aria-expanded', 'true');
 }
 
 function closeLibrary() {
-  libraryDrawer.hidden = true;
-  drawerBackdrop.hidden = true;
+  if (libraryDrawer.hidden) return;
+  libraryDrawer.classList.remove('is-open');
+  drawerBackdrop.classList.remove('is-open');
+  libraryDrawer.classList.add('is-closing');
+  drawerBackdrop.classList.add('is-closing');
   libraryButton.setAttribute('aria-expanded', 'false');
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.setTimeout(() => {
+    if (libraryButton.getAttribute('aria-expanded') === 'true') return;
+    libraryDrawer.hidden = true;
+    drawerBackdrop.hidden = true;
+    libraryDrawer.classList.remove('is-closing');
+    drawerBackdrop.classList.remove('is-closing');
+  }, reduceMotion ? 0 : 180);
 }
 
 function updateAddress(parameter, value) {
