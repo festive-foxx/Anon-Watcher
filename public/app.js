@@ -86,6 +86,9 @@ let currentChannelId = '';
 let currentChannelTab = 'videos';
 let channelNextPageToken = '';
 let channelPageSearchHidden = true;
+let playlistQueue = [];
+let playlistQueueIndex = -1;
+let miniPlayerDismissed = false;
 
 function setMessage(text) {
   message.textContent = text;
@@ -715,6 +718,7 @@ async function syncAccountLibrary(user) {
   )));
   renderLibrary();
   renderRecentSearches();
+  renderQuickAccess();
   updateFavoriteButton();
 }
 
@@ -1004,12 +1008,33 @@ function renderResults(items, append) {
   searchResults.append(fragment);
 }
 
+function renderSkeletonCards(count = 8) {
+  if (searchResults.querySelector('.skeleton-card')) return;
+  if (!searchResults.children.length) {
+    const fragment = document.createDocumentFragment();
+    for (let index = 0; index < count; index += 1) {
+      const card = document.createElement('article');
+      card.className = 'search-card skeleton-card';
+      const thumb = document.createElement('div');
+      thumb.className = 'skeleton-thumb';
+      const line = document.createElement('div');
+      line.className = 'skeleton-line';
+      const shortLine = document.createElement('div');
+      shortLine.className = 'skeleton-line short';
+      card.append(thumb, line, shortLine);
+      fragment.append(card);
+    }
+    searchResults.append(fragment);
+  }
+}
+
 async function loadResultPage(pageToken = '', append = false) {
   const requestId = ++searchRequestId;
   nextPageButton.disabled = true;
   searchStatus.textContent = 'Loading…';
   if (!append) {
     searchResults.replaceChildren();
+    renderSkeletonCards();
     nextPageButton.hidden = true;
   }
   const parameters = new URLSearchParams({ pageToken });
@@ -1142,11 +1167,115 @@ function recordPlayback() {
   const recentHistory = history.slice(0, 50);
   if (writeLocalList(HISTORY_KEY, recentHistory)) void syncAccountList('history', recentHistory);
   renderLibrary();
+  renderQuickAccess();
 }
 
 function isSaved(entry) {
   const key = entry.kind === 'media' ? entry.url : `${entry.kind}:${entry.id}`;
   return readLocalList(SAVED_KEY).some((item) => item.key === key);
+}
+
+function cleanDirectMediaTitle(url, fallbackTitle = '') {
+  if (fallbackTitle) return fallbackTitle;
+  const name = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || url.hostname)
+    .replace(/\.(mp4|m3u8)$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .trim();
+  return name || url.hostname;
+}
+
+function openQuickEntry(entry) {
+  closeLibrary();
+  if (entry.kind === 'video') playVideo(entry.id, entry.title);
+  else if (entry.kind === 'playlist') playPlaylist(entry.id, entry.title);
+  else if (entry.kind === 'media') playMedia(entry.url, entry.title, true);
+}
+
+function renderQuickAccess() {
+  const recentContainer = document.querySelector('#recently-watched-list');
+  const playlistContainer = document.querySelector('#saved-playlists-list');
+  if (!recentContainer || !playlistContainer) return;
+  recentContainer.replaceChildren();
+  playlistContainer.replaceChildren();
+
+  const history = readLocalList(HISTORY_KEY).slice(0, 8);
+  if (!history.length) {
+    const empty = document.createElement('span');
+    empty.className = 'quick-empty';
+    empty.textContent = 'No recent videos';
+    recentContainer.append(empty);
+  } else {
+    for (const entry of history) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'quick-card';
+      button.textContent = entry.title || entry.id || entry.url;
+      button.addEventListener('click', () => openQuickEntry(entry));
+      recentContainer.append(button);
+    }
+  }
+
+  const playlists = readLocalList(SAVED_KEY)
+    .filter((entry) => entry.kind === 'playlist')
+    .slice(0, 8);
+  if (!playlists.length) {
+    const empty = document.createElement('span');
+    empty.className = 'quick-empty';
+    empty.textContent = 'Save a playlist';
+    playlistContainer.append(empty);
+  } else {
+    for (const entry of playlists) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'quick-card';
+      button.textContent = entry.title || entry.id;
+      button.addEventListener('click', () => openQuickEntry(entry));
+      playlistContainer.append(button);
+    }
+  }
+}
+
+function renderPlaylistQueue(items) {
+  const queue = document.querySelector('#playlist-queue');
+  const list = document.querySelector('#playlist-queue-list');
+  const count = document.querySelector('#playlist-queue-count');
+  const watcher = document.querySelector('#watcher');
+  if (!queue || !list || !count) return;
+  playlistQueue = items;
+  list.replaceChildren();
+  queue.hidden = items.length === 0;
+  watcher.classList.toggle('has-queue', items.length > 0);
+  count.textContent = `${items.length} track${items.length === 1 ? '' : 's'}`;
+  items.forEach((item, index) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'queue-item';
+    button.dataset.queueIndex = String(index);
+    const image = document.createElement('img');
+    image.src = item.thumbnail;
+    image.alt = '';
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    const title = document.createElement('span');
+    title.textContent = item.title;
+    button.append(image, title);
+    button.addEventListener('click', () => playVideo(item.id, item.title));
+    list.append(button);
+  });
+}
+
+async function loadPlaylistQueue(playlistId) {
+  try {
+    const result = await requestWithLocalApiFallback(
+      `/api/playlists/${encodeURIComponent(playlistId)}?pageToken=`,
+      'playlistItems',
+      { part: 'snippet,contentDetails', playlistId, maxResults: '50' },
+    );
+    renderPlaylistQueue(result.items || []);
+  } catch (error) {
+    renderPlaylistQueue([]);
+    setMessage(error.message);
+  }
 }
 
 function updateFavoriteButton() {
@@ -1265,6 +1394,7 @@ function stopDirectPlayback() {
 }
 
 function playMedia(address, title = '', updateUrl = true) {
+  miniPlayerDismissed = false;
   const url = parseMediaUrl(address);
   const requestId = ++playbackRequestId;
   const mediaReady = showMedia(url, title, updateUrl);
@@ -1293,16 +1423,16 @@ function showMedia(url, title = '', updateUrl = true, mediaType = 'mp4') {
   currentVideoId = '';
   currentPlaylistId = '';
   hideComments();
-  currentTitle = title || url.pathname.split('/').filter(Boolean).pop() || url.hostname;
+  const isHls = mediaType === 'hls' || /\.m3u8$/i.test(url.pathname);
+  currentTitle = cleanDirectMediaTitle(url, title);
   loopPlaylistButton.hidden = true;
   videoLabel.textContent = currentTitle;
-  sourceLabel.textContent = url.hostname;
+  sourceLabel.textContent = `${isHls ? 'HLS STREAM' : 'DIRECT MP4'} · ${url.hostname}`;
   setMessage('');
   emptyPlayer.hidden = true;
   playerBar.hidden = false;
   shareButton.disabled = false;
   updateFavoriteButton();
-  const isHls = mediaType === 'hls' || /\.m3u8$/i.test(url.pathname);
   let mediaReady = Promise.resolve();
   if (isHls && window.Hls?.isSupported()) {
     hlsPlayer = new window.Hls();
@@ -1354,7 +1484,10 @@ function initializeYoutubeApiPlayer() {
         if (currentVideoId) event.target.loadVideoById(currentVideoId);
         else if (currentPlaylistId) event.target.loadPlaylist({ list: currentPlaylistId });
       },
-      onStateChange: (event) => { youtubePlaybackState = event.data; },
+      onStateChange: (event) => {
+        youtubePlaybackState = event.data;
+        if (event.target.getPlaylistIndex) playlistQueueIndex = event.target.getPlaylistIndex();
+      },
       onError: () => setMessage('The YouTube player could not load this video.'),
     },
   });
@@ -1392,6 +1525,7 @@ function showYouTubeVideo(videoId, title = '', updateUrl = true) {
 }
 
 function playPlaylist(playlistId, title = '', updateUrl = true, scrollToPlayer = true) {
+  miniPlayerDismissed = false;
   playbackRequestId += 1;
   stopDirectPlayback();
   currentVideoId = '';
@@ -1427,6 +1561,7 @@ function playPlaylist(playlistId, title = '', updateUrl = true, scrollToPlayer =
   loopPlaylistButton.setAttribute('aria-pressed', String(playlistLoopEnabled));
   updateFavoriteButton();
   recordPlayback();
+  void loadPlaylistQueue(playlistId);
   if (updateUrl) updateAddress('list', playlistId);
   if (scrollToPlayer) document.querySelector('#watcher').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1453,6 +1588,7 @@ function clearMedia(updateUrl = true) {
   hideComments();
   currentTitle = '';
   loopPlaylistButton.hidden = true;
+  renderPlaylistQueue([]);
   videoLabel.textContent = 'Open a video';
   sourceLabel.textContent = 'DIRECT MEDIA';
   emptyPlayer.hidden = false;
@@ -1488,6 +1624,54 @@ form.addEventListener('submit', (event) => {
     setMessage(error.message);
     input.focus();
   }
+});
+
+let omniboxUrlTimer = 0;
+input.addEventListener('paste', (event) => {
+  const pasted = event.clipboardData?.getData('text')?.trim();
+  if (!pasted) return;
+  window.setTimeout(() => {
+    const value = input.value.trim();
+    try {
+      const videoId = parseYouTubeVideoId(value);
+      if (videoId) {
+        playVideo(videoId);
+        return;
+      }
+      const playlistId = parseYouTubePlaylistId(value);
+      if (playlistId) {
+        browsePlaylist(playlistId, 'YouTube playlist');
+        playPlaylist(playlistId);
+        return;
+      }
+      if (/^https?:\/\//i.test(value) && /\.(?:mp4|m3u8)(?:[?#]|$)/i.test(value)) {
+        playMedia(value);
+      }
+    } catch (error) {
+      setMessage(error.message);
+    }
+  }, 0);
+});
+
+input.addEventListener('input', () => {
+  window.clearTimeout(omniboxUrlTimer);
+  const value = input.value.trim();
+  if (!/^https?:\/\//i.test(value)) return;
+  omniboxUrlTimer = window.setTimeout(() => {
+    try {
+      const videoId = parseYouTubeVideoId(value);
+      if (videoId) playVideo(videoId);
+      else {
+        const playlistId = parseYouTubePlaylistId(value);
+        if (playlistId) {
+          browsePlaylist(playlistId, 'YouTube playlist');
+          playPlaylist(playlistId);
+        } else if (/\.(?:mp4|m3u8)(?:[?#]|$)/i.test(value)) playMedia(value);
+      }
+    } catch {
+      // Plain text or partial URLs remain editable until Enter.
+    }
+  }, 600);
 });
 
 document.querySelector('#clear-searches-button').addEventListener('click', () => {
@@ -1597,6 +1781,9 @@ theaterButton.addEventListener('click', () => {
   theaterButton.textContent = enabled ? 'Exit theater' : 'Theater';
 });
 libraryButton.addEventListener('click', openLibrary);
+const howDialog = document.querySelector('#how-it-works-dialog');
+document.querySelector('#how-it-works-button').addEventListener('click', () => howDialog.showModal());
+document.querySelector('#close-how-button').addEventListener('click', () => howDialog.close());
 document.querySelector('#manage-subscriptions-button').addEventListener('click', openLibrary);
 document.querySelector('#close-library-button').addEventListener('click', closeLibrary);
 drawerBackdrop.addEventListener('click', closeLibrary);
@@ -1614,6 +1801,7 @@ document.querySelector('#clear-data-button').addEventListener('click', () => {
     localStorage.removeItem(API_KEY);
     renderLibrary();
     renderRecentSearches();
+    renderQuickAccess();
     updateFavoriteButton();
     apiKeyInput.value = '';
     setMessage('Local data cleared. Synced account data remains in your account.');
@@ -1744,7 +1932,14 @@ async function restoreAccountSession() {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isTypingTarget(event.target)) return;
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === '/') {
+    event.preventDefault();
+    input.focus();
+    input.select();
+    return;
+  }
+  if (isTypingTarget(event.target)) return;
   const key = event.key.toLowerCase();
   if (key === ' ' || event.code === 'Space') {
     if (!currentVideoId && !currentPlaylistId && !currentMediaUrl) return;
@@ -1756,6 +1951,14 @@ document.addEventListener('keydown', (event) => {
       void player.play().catch((error) => setMessage(`Playback could not start: ${error.message}`));
     } else {
       player.pause();
+    }
+  } else if (key === 'n') {
+    if (!currentPlaylistId) return;
+    if (youtubeApiPlayer?.nextVideo) youtubeApiPlayer.nextVideo();
+    else if (playlistQueue.length) {
+      const nextIndex = (playlistQueueIndex + 1) % playlistQueue.length;
+      const item = playlistQueue[nextIndex];
+      if (item) playVideo(item.id, item.title);
     }
   } else if (key === 'f') {
     if (currentVideoId || currentPlaylistId || currentMediaUrl) {
@@ -1778,6 +1981,38 @@ const youtubeApiScript = document.createElement('script');
 youtubeApiScript.src = 'https://www.youtube.com/iframe_api';
 youtubeApiScript.async = true;
 document.head.append(youtubeApiScript);
+
+const playerWrap = document.querySelector('#player-wrap');
+const floatingMiniPlayer = document.querySelector('#floating-mini-player');
+const watcherSection = document.querySelector('#watcher');
+
+function setMiniPlayer(enabled) {
+  if (!enabled || miniPlayerDismissed) {
+    playerWrap.classList.remove('is-mini');
+    floatingMiniPlayer.hidden = true;
+    return;
+  }
+  playerWrap.classList.add('is-mini');
+  floatingMiniPlayer.hidden = false;
+}
+
+document.querySelector('#mini-player-close').addEventListener('click', () => {
+  miniPlayerDismissed = true;
+  setMiniPlayer(false);
+});
+
+document.querySelector('#mini-player-expand').addEventListener('click', () => {
+  miniPlayerDismissed = false;
+  setMiniPlayer(false);
+  watcherSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+window.addEventListener('scroll', () => {
+  if (document.body.classList.contains('theater-mode')) return;
+  const hasActiveMedia = Boolean(currentVideoId || currentPlaylistId || currentMediaUrl);
+  const watcherRect = watcherSection.getBoundingRect?.() || watcherSection.getBoundingClientRect();
+  setMiniPlayer(hasActiveMedia && watcherRect.bottom < 0);
+}, { passive: true });
 
 const parameters = new URLSearchParams(window.location.search);
 const initialVideo = parameters.get('v') || parameters.get('yt');
@@ -1816,6 +2051,7 @@ if (initialPlaylist && /^[A-Za-z0-9_-]{11,128}$/.test(initialPlaylist)) {
 
 renderLibrary();
 renderRecentSearches();
+renderQuickAccess();
 renderChannelList();
 void findFeaturedChannels();
 void checkSubscriptionUpdates();
