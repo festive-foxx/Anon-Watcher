@@ -86,6 +86,8 @@ let currentChannelId = '';
 let currentChannelTab = 'videos';
 let channelNextPageToken = '';
 let channelPageSearchHidden = true;
+let channelRequestId = 0;
+const accountSyncQueues = new Map();
 let playlistQueue = [];
 let playlistQueueIndex = -1;
 let miniPlayerDismissed = false;
@@ -196,7 +198,9 @@ function writeLocalList(key, value) {
 
 function readSubscriptions() {
   return readLocalList(SUBSCRIPTIONS_KEY)
-    .filter((entry) => typeof entry.channelId === 'string' && typeof entry.title === 'string')
+    .filter((entry) => typeof entry.channelId === 'string'
+      && /^[A-Za-z0-9_-]{20,64}$/.test(entry.channelId)
+      && typeof entry.title === 'string')
     .slice(0, 100);
 }
 
@@ -339,6 +343,7 @@ function formatCount(value) {
 
 async function openChannel(channelId, fallbackTitle = '', fallbackThumbnail = '') {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(channelId)) return;
+  const requestId = ++channelRequestId;
   currentChannelId = channelId;
   currentChannelTab = 'videos';
   channelNextPageToken = '';
@@ -347,7 +352,6 @@ async function openChannel(channelId, fallbackTitle = '', fallbackThumbnail = ''
   document.querySelector('.channel-strip').hidden = true;
   document.querySelector('.watcher').hidden = true;
   document.querySelector('.search-panel').hidden = true;
-  document.querySelector('.details').hidden = true;
   const page = document.querySelector('#channel-page');
   const title = document.querySelector('#channel-page-title');
   const avatar = document.querySelector('#channel-page-avatar');
@@ -425,6 +429,7 @@ async function openChannel(channelId, fallbackTitle = '', fallbackThumbnail = ''
         videoCount: Number(channel.statistics?.videoCount) || null,
       };
     }
+    if (requestId !== channelRequestId || channelId !== currentChannelId) return;
     title.textContent = details.title || fallbackTitle || 'Channel';
     if (details.thumbnail) {
       avatar.src = details.thumbnail;
@@ -447,6 +452,9 @@ async function openChannel(channelId, fallbackTitle = '', fallbackThumbnail = ''
 
 async function loadChannelVideos(pageToken = '', append = false) {
   if (!currentChannelId) return;
+  const requestedChannelId = currentChannelId;
+  const requestedTab = currentChannelTab;
+  const requestId = channelRequestId;
   const status = document.querySelector('#channel-videos-status');
   const grid = document.querySelector('#channel-video-grid');
   const next = document.querySelector('#channel-next-button');
@@ -455,23 +463,23 @@ async function loadChannelVideos(pageToken = '', append = false) {
   next.disabled = true;
   status.textContent = 'Loading…';
   if (!append) grid.replaceChildren();
-  title.textContent = currentChannelTab === 'playlists' ? 'Channel playlists' : 'Latest uploads';
-  if (currentChannelTab === 'shorts') title.textContent = 'Shorts';
+  title.textContent = requestedTab === 'playlists' ? 'Channel playlists' : 'Latest uploads';
+  if (requestedTab === 'shorts') title.textContent = 'Shorts';
   try {
     let result;
     const parameters = new URLSearchParams();
     if (pageToken) parameters.set('pageToken', pageToken);
-    if (currentChannelTab !== 'playlists') parameters.set('order', sort.value);
-    const endpoint = `/api/channels/${encodeURIComponent(currentChannelId)}/${currentChannelTab === 'playlists' ? 'playlists' : currentChannelTab === 'shorts' ? 'shorts' : 'videos'}${parameters.size ? `?${parameters}` : ''}`;
+    if (requestedTab !== 'playlists') parameters.set('order', sort.value);
+    const endpoint = `/api/channels/${encodeURIComponent(requestedChannelId)}/${requestedTab === 'playlists' ? 'playlists' : requestedTab === 'shorts' ? 'shorts' : 'videos'}${parameters.size ? `?${parameters}` : ''}`;
     try {
       result = await requestJson(endpoint);
     } catch (serverError) {
       const apiKey = localStorage.getItem(API_KEY) || '';
       if (!apiKey) throw serverError;
-      const url = new URL(`https://www.googleapis.com/youtube/v3/${currentChannelTab === 'playlists' ? 'playlists' : 'search'}`);
-      url.searchParams.set('part', currentChannelTab === 'playlists' ? 'snippet,contentDetails' : 'snippet');
-      url.searchParams.set(currentChannelTab === 'playlists' ? 'channelId' : 'channelId', currentChannelId);
-      if (currentChannelTab === 'videos' || currentChannelTab === 'shorts') {
+      const url = new URL(`https://www.googleapis.com/youtube/v3/${requestedTab === 'playlists' ? 'playlists' : 'search'}`);
+      url.searchParams.set('part', requestedTab === 'playlists' ? 'snippet,contentDetails' : 'snippet');
+      url.searchParams.set('channelId', requestedChannelId);
+      if (requestedTab === 'videos' || requestedTab === 'shorts') {
         url.searchParams.set('type', 'video');
         url.searchParams.set('order', sort.value);
       }
@@ -481,7 +489,7 @@ async function loadChannelVideos(pageToken = '', append = false) {
       const response = await fetch(url);
       const apiResult = await response.json().catch(() => null);
       if (!response.ok) throw new Error(apiResult?.error?.message || `YouTube returned HTTP ${response.status}.`);
-      if (currentChannelTab === 'playlists') {
+      if (requestedTab === 'playlists') {
         result = {
           items: (apiResult.items || []).map((item) => {
             if (!/^[A-Za-z0-9_-]{11,128}$/.test(item.id || '')) return null;
@@ -502,7 +510,7 @@ async function loadChannelVideos(pageToken = '', append = false) {
         };
       } else {
         const videos = (apiResult.items || []).map(normalizeApiItem).filter((item) => item && item.kind === 'video');
-        if (currentChannelTab === 'shorts' && videos.length) {
+        if (requestedTab === 'shorts' && videos.length) {
           const detailsUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
           detailsUrl.searchParams.set('part', 'contentDetails');
           detailsUrl.searchParams.set('id', videos.map((item) => item.id).join(','));
@@ -528,7 +536,8 @@ async function loadChannelVideos(pageToken = '', append = false) {
         }
       }
     }
-    if (currentChannelTab === 'playlists') {
+    if (requestId !== channelRequestId || requestedChannelId !== currentChannelId || requestedTab !== currentChannelTab) return;
+    if (requestedTab === 'playlists') {
       result.items.sort((a, b) => {
         if (sort.value === 'title') return (a.title || '').localeCompare(b.title || '');
         if (sort.value === 'itemCount') return (b.itemCount || 0) - (a.itemCount || 0);
@@ -542,20 +551,23 @@ async function loadChannelVideos(pageToken = '', append = false) {
     next.hidden = !channelNextPageToken;
     status.textContent = `${grid.children.length} item${grid.children.length === 1 ? '' : 's'}`;
   } catch (error) {
+    if (requestId !== channelRequestId || requestedChannelId !== currentChannelId || requestedTab !== currentChannelTab) return;
     status.textContent = error.message;
     next.hidden = true;
   } finally {
-    next.disabled = false;
+    if (requestId === channelRequestId && requestedChannelId === currentChannelId && requestedTab === currentChannelTab) {
+      next.disabled = false;
+    }
   }
 }
 
 function closeChannelPage(updateAddress = true) {
+  channelRequestId += 1;
   document.querySelector('#channel-page').hidden = true;
   document.querySelector('.unified-search').hidden = false;
   document.querySelector('.channel-strip').hidden = false;
   document.querySelector('.watcher').hidden = false;
   document.querySelector('.search-panel').hidden = channelPageSearchHidden;
-  document.querySelector('.details').hidden = false;
   currentChannelId = '';
   if (updateAddress) {
     const shareUrl = new URL(window.location.href);
@@ -676,7 +688,28 @@ function accountLibraryKey(entry) {
 
 function mergeAccountLibrary(kind, localEntries, remoteEntries) {
   const unique = new Map();
-  for (const entry of [...localEntries, ...remoteEntries]) {
+  const validEntries = [...localEntries, ...remoteEntries].filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    if (kind === 'searches') {
+      return typeof entry.query === 'string'
+        && entry.query.trim()
+        && entry.query.length <= 160
+        && ['all', 'video', 'playlist', 'channel'].includes(entry.type);
+    }
+    if (kind === 'subscriptions') {
+      return typeof entry.channelId === 'string'
+        && /^[A-Za-z0-9_-]{20,64}$/.test(entry.channelId)
+        && typeof entry.title === 'string'
+        && entry.title.length <= 500;
+    }
+    if (!['video', 'playlist', 'media'].includes(entry.kind) || typeof entry.title !== 'string') return false;
+    if (entry.kind === 'media') {
+      return typeof entry.url === 'string' && entry.url.length <= 2048;
+    }
+    const idPattern = entry.kind === 'video' ? /^[A-Za-z0-9_-]{11}$/ : /^[A-Za-z0-9_-]{11,128}$/;
+    return typeof entry.id === 'string' && idPattern.test(entry.id);
+  });
+  for (const entry of validEntries) {
     const key = kind === 'searches'
       ? `${entry.type}:${entry.query.toLocaleLowerCase()}`
       : kind === 'subscriptions'
@@ -717,6 +750,7 @@ async function syncAccountLibrary(user) {
     accountRequest('/api/account/library', 'PUT', { kind, entries })
   )));
   renderLibrary();
+  renderChannelList();
   renderRecentSearches();
   renderQuickAccess();
   updateFavoriteButton();
@@ -725,7 +759,12 @@ async function syncAccountLibrary(user) {
 async function syncAccountList(kind, entries) {
   if (!signedInUser) return;
   try {
-    await accountRequest('/api/account/library', 'PUT', { kind, entries });
+    const previous = accountSyncQueues.get(kind) || Promise.resolve();
+    const current = previous
+      .catch(() => {})
+      .then(() => accountRequest('/api/account/library', 'PUT', { kind, entries }));
+    accountSyncQueues.set(kind, current);
+    await current;
   } catch (error) {
     accountStatus.textContent = `Library sync failed: ${error.message}`;
     setMessage(`Account library sync failed: ${error.message}`);
@@ -1323,6 +1362,7 @@ function renderLibraryList(container, entries, saved) {
         const saved = readLocalList(SAVED_KEY).filter((item) => item.key !== entry.key);
         if (writeLocalList(SAVED_KEY, saved)) void syncAccountList('saved', saved);
         renderLibrary();
+        renderQuickAccess();
         updateFavoriteButton();
       });
       row.append(remove);
@@ -1792,6 +1832,7 @@ favoriteButton.addEventListener('click', () => {
   }
   updateFavoriteButton();
   renderLibrary();
+  renderQuickAccess();
 });
 
 clearButton.addEventListener('click', () => clearMedia());
@@ -1818,8 +1859,10 @@ document.querySelector('#clear-data-button').addEventListener('click', () => {
     localStorage.removeItem(HISTORY_KEY);
     localStorage.removeItem(SAVED_KEY);
     localStorage.removeItem(SEARCHES_KEY);
+    localStorage.removeItem(SUBSCRIPTIONS_KEY);
     localStorage.removeItem(API_KEY);
     renderLibrary();
+    renderChannelList();
     renderRecentSearches();
     renderQuickAccess();
     updateFavoriteButton();

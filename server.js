@@ -271,7 +271,7 @@ async function fetchApiJson(url, headers, serviceName) {
     }
     throw createError(
       typeof message === 'string' ? message : `The ${serviceName} service returned HTTP ${upstream.status}.`,
-      502,
+      upstream.status === 503 ? 503 : 502,
     );
   }
   return result;
@@ -551,15 +551,20 @@ const httpServer = createServer(async (request, response) => {
     if (request.method === 'GET' && requestUrl.pathname === '/api/channels/search') {
       const query = (requestUrl.searchParams.get('q') || '').trim();
       if (!query || query.length > 160) throw createError('Enter a channel name under 160 characters.');
-      const results = await fetchApiJson(youtubeApiUrl('search', {
-        part: 'snippet',
-        q: query,
-        type: 'channel',
-        maxResults: '8',
-      }), { accept: 'application/json' }, 'YouTube channels');
-      return sendJson(response, 200, {
-        items: (results.items || []).map(youtubeSearchItem).filter((item) => item?.kind === 'channel'),
-      });
+      try {
+        const results = await fetchApiJson(youtubeApiUrl('search', {
+          part: 'snippet',
+          q: query,
+          type: 'channel',
+          maxResults: '8',
+        }), { accept: 'application/json' }, 'YouTube channels');
+        return sendJson(response, 200, {
+          items: (results.items || []).map(youtubeSearchItem).filter((item) => item?.kind === 'channel'),
+        });
+      } catch (error) {
+        if (!([429, 502, 503].includes(error.status))) throw error;
+        return sendJson(response, 200, await invidiousSearchFallback(query, 'channel', ''));
+      }
     }
     if (request.method === 'GET' && requestUrl.pathname === '/api/search') {
       const query = (requestUrl.searchParams.get('q') || '').trim();
@@ -579,7 +584,7 @@ const httpServer = createServer(async (request, response) => {
           pageToken,
         }), { accept: 'application/json' }, 'YouTube Data API');
       } catch (error) {
-        if (!([429, 503].includes(error.status))) throw error;
+        if (!([429, 502, 503].includes(error.status))) throw error;
         return sendJson(response, 200, await invidiousSearchFallback(query, type, pageToken));
       }
       if (!Array.isArray(results.items)) {

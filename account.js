@@ -131,7 +131,7 @@ function normalizeLibrary(kind, entries) {
   if (kind === 'searches') {
     return entries.map((entry) => {
       if (!entry || typeof entry.query !== 'string' || !entry.query.trim() || entry.query.length > 160
-        || !['all', 'video', 'playlist'].includes(entry.type)) {
+        || !['all', 'video', 'playlist', 'channel'].includes(entry.type)) {
         throw createError('A recent search has invalid data.');
       }
       return { query: entry.query.trim(), type: entry.type };
@@ -141,7 +141,11 @@ function normalizeLibrary(kind, entries) {
     return entries.map((entry) => {
       if (!entry || typeof entry.channelId !== 'string'
         || !/^[A-Za-z0-9_-]{20,64}$/.test(entry.channelId)
-        || typeof entry.title !== 'string' || entry.title.length > 500) {
+        || typeof entry.title !== 'string' || entry.title.length > 500
+        || (entry.thumbnail !== undefined && (typeof entry.thumbnail !== 'string' || entry.thumbnail.length > 2048))
+        || (entry.latestVideoId !== undefined
+          && (typeof entry.latestVideoId !== 'string'
+            || (entry.latestVideoId && !/^[A-Za-z0-9_-]{11}$/.test(entry.latestVideoId))))) {
         throw createError('A subscription has invalid data.');
       }
       return {

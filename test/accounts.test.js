@@ -191,6 +191,24 @@ test('accounts register, authenticate, sync library data, and logout securely', 
     const subscriptionsResponse = await request('/api/account/library', 'GET', undefined, cookie);
     assert.equal((await subscriptionsResponse.json()).subscriptions[0].title, 'Markiplier');
 
+    const channelSearchSave = await request('/api/account/library', 'PUT', {
+      kind: 'searches',
+      entries: [{ query: 'Markiplier', type: 'channel' }],
+    }, cookie);
+    assert.equal(channelSearchSave.status, 200);
+    const searchesResponse = await request('/api/account/library', 'GET', undefined, cookie);
+    assert.deepEqual((await searchesResponse.json()).searches, [{ query: 'Markiplier', type: 'channel' }]);
+
+    const invalidSubscription = await request('/api/account/library', 'PUT', {
+      kind: 'subscriptions',
+      entries: [{
+        channelId: 'UC7_YxT-KID8kRbqZo7M',
+        title: 'Invalid latest video',
+        latestVideoId: 'this-is-not-a-valid-video-id',
+      }],
+    }, cookie);
+    assert.equal(invalidSubscription.status, 400);
+
     const wrongOrigin = await fetch(`${origin}/api/account/library`, {
       method: 'PUT',
       headers: {
