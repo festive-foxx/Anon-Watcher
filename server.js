@@ -260,6 +260,11 @@ async function fetchApiJson(url, headers, serviceName) {
   if (!upstream.ok) {
     const message = result.error?.message;
     const reasons = result.error?.errors?.map((error) => error.reason).filter(Boolean) || [];
+    const commentsDisabled = reasons.includes('commentsDisabled')
+      || (typeof message === 'string' && /has disabled comments/i.test(message));
+    if (commentsDisabled) {
+      throw createError('Comments are disabled for this video.', 404);
+    }
     const quotaExceeded = reasons.includes('quotaExceeded')
       || reasons.includes('dailyLimitExceeded')
       || (typeof message === 'string' && /quota|limit.*day/i.test(message));
