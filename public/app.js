@@ -11,7 +11,19 @@ const recentSearchList = document.querySelector('#recent-search-list');
 const playlistControls = document.querySelector('#playlist-controls');
 const playPlaylistButton = document.querySelector('#play-playlist-button');
 const player = document.querySelector('#media-player');
-let youtubePlayer = document.querySelector('#youtube-player');
+const playerWrap = document.querySelector('#player-wrap');
+function createYoutubePlayer() {
+  const iframe = document.createElement('iframe');
+  iframe.id = 'youtube-player';
+  iframe.title = 'YouTube video';
+  iframe.allow = 'autoplay; encrypted-media; picture-in-picture; web-share; fullscreen';
+  iframe.allowFullscreen = true;
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.hidden = true;
+  playerWrap.prepend(iframe);
+  return iframe;
+}
+let youtubePlayer = createYoutubePlayer();
 const emptyPlayer = document.querySelector('#empty-player');
 const playerBar = document.querySelector('#player-bar');
 const commentsPanel = document.querySelector('#comments-panel');
@@ -2045,7 +2057,6 @@ youtubeApiScript.src = 'https://www.youtube.com/iframe_api';
 youtubeApiScript.async = true;
 document.head.append(youtubeApiScript);
 
-const playerWrap = document.querySelector('#player-wrap');
 const floatingMiniPlayer = document.querySelector('#floating-mini-player');
 const watcherSection = document.querySelector('#watcher');
 
